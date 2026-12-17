@@ -15,6 +15,7 @@
 use crate::atmosphere::Ambient;
 use crate::clutch::ClutchPack;
 use crate::profiles::{DrivetrainProfile, EngineProfile, GasPathHw, TurboHardware, THROTTLE_CDA_EA888_GEN3};
+pub use crate::profiles::THROTTLE_CDA_CJHA;
 use crate::vehicle::BodyHw;
 use crate::VirtualPlant;
 use serde::{Deserialize, Serialize};
@@ -29,8 +30,10 @@ use std::f64::consts::PI;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LongBlock {
-    /// 1.8 TSI EA888 Gen3 CJSA/CJSB, 132 kW (Octavia A7, Golf 7).
+    /// 1.8 TSI EA888 Gen3 CJSA/CJSB, 132 kW (Octavia A7, Golf 7; dual-VVT + AVS + MPI, HPFP cam TDC 154.5 °CRK).
     Cjsa,
+    /// 1.8 TFSI EA888 Gen3 CJHA/CJJG, 125 kW (Audi A3 8V 1.8T FWD; single-VVT intake-only, DI-only, HPFP cam TDC 109.125 °CRK).
+    Cjha,
     /// 2.0 TSI EA888 Gen3 CJXC (and CJXE/CJXH/CJXG), 206–228 kW (Golf 7 R, S3 8V).
     Cjxc,
     /// 2.0 TSI EA888 Gen3 CHHB/CHHA, 162/169 kW (Golf 7 GTI / GTI Performance).
@@ -279,7 +282,7 @@ const GEN3_HPFP: &str = "Hitachi 06L127025x, 4-lobe cam on the exhaust camshaft,
 const GEN3_KNOCK: &str = "one sensor G61 (06K905377E), below the intake manifold behind the coolant pump [SSP606, WM]; \
      position along the block UNVERIFIED; transfer function modelled in `KnockSensorPath`";
 
-pub const ENGINES: [EngineSpec; 3] = [
+pub const ENGINES: [EngineSpec; 4] = [
     EngineSpec {
         id: LongBlock::Cjsa,
         name: "1.8 TSI EA888 Gen3 CJSA/CJSB",
@@ -292,12 +295,31 @@ pub const ENGINES: [EngineSpec; 3] = [
         exhaust_lift_mm: &[6.35, 10.0],
         di_injector: "15 cm³/s [SSP606 p.59]; the 264H calibration family characterises 14.1 cm³/s @ 10 MPa (ip_ti_4_l fit, VERIFIED-S)",
         mpi: GEN3_MPI,
-        hpfp: GEN3_HPFP,
+        hpfp: "Hitachi 06L127025x, 4-lobe cam at 154.5 °CRK (SC8O40 c_vcv_close_bas), 174.5 mg stroke (c_mfp_max = 0.2342 cm³, VERIFIED-S)",
         pistons_rods: "taper-face top ring, stepped 2nd ring, 2-piece oil ring; cracked rods, no small-end bush, DLC pin [SSP606 p.11]",
         knock_sensors: GEN3_KNOCK,
         stock_turbo: TurboId::Is12,
         sources: "SSP606 p.6 (CJSA 132 kW 5100–6200, 250 Nm 1250–5000; CJSB 280 Nm); AVS on the exhaust cam [SSP606], \
                   lift steps 6.35/10 mm are Gen2 values (SSP 436) taken over per SSP606 — Gen3 UNVERIFIED",
+    },
+    EngineSpec {
+        id: LongBlock::Cjha,
+        name: "1.8 TFSI EA888 Gen3 CJHA/CJJG (single-VVT DI)",
+        codes: &["CJHA", "CJJG", "CNSB"],
+        bore_mm: 82.5,
+        stroke_mm: 84.1,
+        compression_ratio: 9.6,
+        rated_kw: 125.0,
+        rated_nm: 250.0,
+        exhaust_lift_mm: &[9.0],
+        di_injector: "14.0 cm³/s @ 10 MPa (8V0906264K/264F ip_ti_4_l fit: 10.41 mg/ms, t0 0.054 ms, VERIFIED-S)",
+        mpi: "none (single-VVT DI-only head; 8V0906264K/264F calibrations)",
+        hpfp: "Hitachi 06L127025x, 4-lobe cam at 109.125 °CRK (c_vcv_close_bas), 150.0 mg stroke (c_mfp_max = 0.2013 cm³, VERIFIED-S)",
+        pistons_rods: "taper-face top ring, stepped 2nd ring, 2-piece oil ring; cracked rods, no small-end bush, DLC pin [SSP606 p.11]",
+        knock_sensors: GEN3_KNOCK,
+        stock_turbo: TurboId::Is12,
+        sources: "8V0906264K__0003 (SC8S50) & 8V0906264F__0003 (SC8H83) factory FRF calibrations ('1.8l R4 TFSI', c_dpl 1.80 l, \
+                  single intake cam channel, fixed non-AVS exhaust cam, c_vcv_close_bas 109.125 °CRK, c_mfp_max 150.0 mg, VERIFIED-S)",
     },
     EngineSpec {
         id: LongBlock::Cjxc,
@@ -342,8 +364,9 @@ pub const ENGINES: [EngineSpec; 3] = [
 pub fn engine_spec(id: LongBlock) -> &'static EngineSpec {
     match id {
         LongBlock::Cjsa => &ENGINES[0],
-        LongBlock::Cjxc => &ENGINES[1],
-        LongBlock::Chhb => &ENGINES[2],
+        LongBlock::Cjha => &ENGINES[1],
+        LongBlock::Cjxc => &ENGINES[2],
+        LongBlock::Chhb => &ENGINES[3],
     }
 }
 
@@ -563,21 +586,16 @@ fn intercooler_hw(ic: &Intercooler, stock_volume_m3: f64, stock_eff: f64) -> (f6
 /// SC8O40/8V0906264H (CJSA) @0x80208DBA both 0.434 ms/(mg/stk) → 2.30 mg/ms (VERIFIED-S as the firmwares' model:
 /// the same port injector on 1.8 and 2.0). CHHB: no calibration here, same assumed (UNVERIFIED). Modelled in the plant
 /// via [`crate::fuel_system::PortFuel`]; also carried in [`PendingPhysics::mpi_mg_ms`].
-fn mpi_mg_ms(_src: LongBlock) -> f64 {
-    1.0 / 0.434
+fn mpi_mg_ms(src: LongBlock) -> f64 {
+    match src {
+        LongBlock::Cjha => 0.0,
+        _ => 1.0 / 0.434,
+    }
 }
 
 const INTAKE_MANIFOLD: &str = "plastic manifold with tumble flaps (N316) on every Gen3 [SSP606]; plenum volume, runner \
      lengths and sections not published, calibrations carry no manifold volume (c_vol_vim_cp = 0) — plant volume 2.6 l \
      (UNVERIFIED) for every long block";
-
-/// 8V0906264K / 264F calibrations' `ip_ar_thr_bas` (SC8S50 layout @0x8024BE3C, SC8H83 @0x8022F300; VERIFIED-S as
-/// those firmwares' characteristic of their throttle), axis as [`THROTTLE_CDA_EA888_GEN3`].
-pub const THROTTLE_CDA_CJHA: [(f64, f64); 16] = [
-    (0.0, 0.0671), (1.0066, 0.0957), (1.5026, 0.1171), (2.0059, 0.1431), (3.0052, 0.2030), (4.5005, 0.2754),
-    (7.0024, 0.4596), (10.0003, 0.7197), (12.9982, 1.1328), (17.0027, 1.7166), (20.9998, 2.3702),
-    (25.0043, 3.0050), (30.0008, 3.9992), (40.0011, 6.5213), (60.0016, 13.8643), (80.0022, 23.7063),
-];
 
 fn throttle_table(t: ThrottleBody) -> &'static [(f64, f64)] {
     match t {
@@ -904,6 +922,7 @@ fn long_block(id: LongBlock) -> EngineProfile {
             let own = EngineProfile::ea888_18t_cjsa_is38();
             EngineProfile { injector_flow_cc_s: own.injector_flow_cc_s, injector_dead_time_ms: own.injector_dead_time_ms, ..b }
         }
+        LongBlock::Cjha => EngineProfile::ea888_18t_cjha_is12(),
         LongBlock::Cjxc => EngineProfile::ea888_20t_cjxc_is38(),
         // CHHB: SSP 606 17.5 cm³/s × 0.945 (fit/SSP ratio of the 264H and 259J calibrations) = 16.5 cm³/s @ 10 MPa
         // (inferred); dead time as the R injector (UNVERIFIED).
@@ -952,6 +971,7 @@ impl BenchConfig {
         e.mpi_dead_time_ms = mpi.mpi_dead_time_ms;
         e.hpfp_stroke_cc = hpfp.hpfp_stroke_cc * worn(wr.hpfp_loss, m.of(m.hpfp_km));
         e.hpfp_lobes = hpfp.hpfp_lobes;
+        e.hpfp_tdc_deg = hpfp.hpfp_tdc_deg;
         e.hpfp_efficiency = hpfp.hpfp_efficiency;
         e.hpfp_loss = hpfp.hpfp_loss;
         e.hpfp_vcv_close_delay_ms = hpfp.hpfp_vcv_close_delay_ms;
@@ -1112,8 +1132,9 @@ impl Effect {
 // ================================================================================================================
 
 /// Factory stock MQB vehicle presets shown in the Studio configurator: (id, Russian name, English name).
-pub const PRESETS: [(&str, &str, &str); 4] = [
+pub const PRESETS: [(&str, &str, &str); 5] = [
     ("octavia_fl", "Skoda Octavia A7 FL 1.8 TSI сток (CJSA + IS12 + DQ200)", "Skoda Octavia A7 FL 1.8 TSI stock (CJSA + IS12 + DQ200)"),
+    ("a3_8v_18t_fwd", "Audi A3 8V 1.8 TFSI FWD сток (CJHA + IS12 + DQ250)", "Audi A3 8V 1.8 TFSI FWD stock (CJHA + IS12 + DQ250)"),
     ("a3_8v_quattro", "Audi A3 8V 1.8 TFSI quattro сток (CJSB + IS12 + DQ250 4WD)", "Audi A3 8V 1.8 TFSI quattro stock (CJSB + IS12 + DQ250 4WD)"),
     ("golf7_gti", "VW Golf 7 GTI 2.0 TSI сток (CHHB + IS20 + DQ250)", "VW Golf 7 GTI 2.0 TSI stock (CHHB + IS20 + DQ250)"),
     ("golf7r", "VW Golf 7 R 2.0 TSI сток (CJXC + IS38 + DQ250 4WD)", "VW Golf 7 R 2.0 TSI stock (CJXC + IS38 + DQ250 4WD)"),
@@ -1125,6 +1146,16 @@ pub fn preset(id: &str) -> Option<BenchConfig> {
     Some(match id {
         "octavia_fl" | "bench_s50" => BenchConfig {
             name: ui_name.unwrap_or_else(|| PRESETS[0].2.to_string()),
+            ..stock
+        },
+        "a3_8v_18t_fwd" | "a3_18t_cjha" => BenchConfig {
+            name: ui_name.unwrap_or_else(|| PRESETS[1].2.to_string()),
+            engine: LongBlock::Cjha,
+            ancillaries: Ancillaries { throttle: ThrottleBody::Cjha, ..Default::default() },
+            spark_plug: SparkPlug::VwOe,
+            gearbox: Gearbox::Dq250_0d9,
+            awd: false,
+            vehicle: Vehicle::A3_8v,
             ..stock
         },
         "a3_8v_quattro" => BenchConfig {
@@ -1188,6 +1219,10 @@ pub struct CalFacts {
     pub injector_cc_s: Option<f64>,
     /// `c_n_tcha_max_sp`, turbocharger speed protection set point, rpm.
     pub n_tcha_max_sp_rpm: Option<f64>,
+    /// `c_vcv_close_bas`, HPFP 4-lobe cam TDC reference angle at exhaust-cam passive rest, °CRK.
+    pub hpfp_tdc_deg: Option<f64>,
+    /// `c_mfp_max`, maximum theoretical fuel mass per HPFP plunger stroke, mg.
+    pub hpfp_max_mg: Option<f64>,
 }
 
 /// Part number → engine codes and stock turbo (AGENTS.md §3.1/§3.3; ETKA not checked).
@@ -1195,8 +1230,8 @@ const CAL_PARTS: [(&str, &[&str], Option<TurboId>); 5] = [
     ("8V0906259J", &["CJXC", "CJXE", "CJXH"], Some(TurboId::Is38)),
     ("8V0906264H", &["CJSA", "CJSB"], Some(TurboId::Is12)),
     ("8V0906264J", &["CJSA", "CJSB"], Some(TurboId::Is12)),
-    ("8V0906264K", &["CJHA", "CJJG"], None),
-    ("8V0906264F", &["CJHA", "CJJG"], None),
+    ("8V0906264K", &["CJHA", "CJJG", "CNSB"], Some(TurboId::Is12)),
+    ("8V0906264F", &["CJHA", "CJJG", "CNSB"], Some(TurboId::Is12)),
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -1242,6 +1277,27 @@ pub fn compatibility(cfg: &BenchConfig, facts: &CalFacts) -> Vec<CompatNote> {
                 "warn",
                 format!("впрыск: прошивка рассчитана на форсунку {q:.1} см³/с @10 МПа, стоит {q_hw:.1} — подача ×{:.2} к расчётной (смесь {}) до коррекции λ-регулированием", q_hw / q, if q_hw > q { "богаче" } else { "беднее" }),
                 format!("injection: the firmware models a {q:.1} cm³/s @10 MPa injector, the bench has {q_hw:.1} — delivery ×{:.2} of the modelled (mixture {}) until λ control trims it", q_hw / q, if q_hw > q { "richer" } else { "leaner" }),
+            ));
+        }
+    }
+    if let Some(tdc_cal) = facts.hpfp_tdc_deg {
+        let tdc_hw = r.engine.hpfp_tdc_deg;
+        let diff = (tdc_hw - tdc_cal + 90.0).rem_euclid(180.0) - 90.0;
+        if diff.abs() > 5.0 {
+            out.push(note(
+                "warn",
+                format!("ТНВД (фаза кулачка): прошивка рассчитана на ВМТ кулачка {tdc_cal:.1} °ПКВ (c_vcv_close_bas), на двигателе {tdc_hw:.1} °ПКВ — расфазировка {diff:+.1} °ПКВ искажает характеристику подачи N276"),
+                format!("HPFP cam phasing: the firmware models plunger TDC at {tdc_cal:.1} °CRK (c_vcv_close_bas), the bench engine has {tdc_hw:.1} °CRK — {diff:+.1} °CRK phase offset distorts the N276 delivery curve"),
+            ));
+        }
+    }
+    if let Some(m_cal) = facts.hpfp_max_mg {
+        let m_hw = r.engine.hpfp_stroke_cc * (crate::engine::FUEL_DENSITY_KG_M3 / 1000.0);
+        if (m_hw / m_cal - 1.0).abs() > 0.08 {
+            out.push(note(
+                "info",
+                format!("ТНВД (объём хода): прошивка рассчитана на c_mfp_max {m_cal:.1} мг/ход, на стенде {m_hw:.1} мг/ход (×{:.2})", m_hw / m_cal),
+                format!("HPFP stroke capacity: the firmware models c_mfp_max {m_cal:.1} mg/stroke, the bench has {m_hw:.1} mg/stroke (×{:.2})", m_hw / m_cal),
             ));
         }
     }
@@ -1444,7 +1500,7 @@ mod tests {
 
     #[test]
     fn compatibility_warns_without_blocking() {
-        let s50 = CalFacts { part_number: "8V0906259J".into(), engine_label: "2.0l R4 TFSI ".into(), displacement_l: Some(2.0), injector_cc_s: Some(18.97), n_tcha_max_sp_rpm: Some(165_000.0) };
+        let s50 = CalFacts { part_number: "8V0906259J".into(), engine_label: "2.0l R4 TFSI ".into(), displacement_l: Some(2.0), injector_cc_s: Some(18.97), n_tcha_max_sp_rpm: Some(165_000.0), hpfp_tdc_deg: Some(157.875), hpfp_max_mg: Some(232.0) };
         // R calibration on the Octavia A7 FL car: displacement, injector and turbo mismatch.
         let fl = preset("octavia_fl").unwrap();
         let w = compatibility(&fl, &s50);
@@ -1455,9 +1511,15 @@ mod tests {
         let r = compatibility(&preset("golf7r").unwrap(), &s50);
         assert!(r.iter().all(|n| n.level != "warn"), "{r:?}");
         // Tuned calibration with turbo protection raised to 400 000 rpm on the IS38 car.
-        let tuned = CalFacts { part_number: "8V0906264H".into(), engine_label: "1.8l R4 TFSI ".into(), displacement_l: Some(1.8), injector_cc_s: Some(14.14), n_tcha_max_sp_rpm: Some(400_000.0) };
+        let tuned = CalFacts { part_number: "8V0906264H".into(), engine_label: "1.8l R4 TFSI ".into(), displacement_l: Some(1.8), injector_cc_s: Some(14.14), n_tcha_max_sp_rpm: Some(400_000.0), hpfp_tdc_deg: Some(154.5), hpfp_max_mg: Some(174.5) };
         let w = compatibility(&preset("cjsa_is38_dq250").unwrap(), &tuned);
         assert!(w.iter().any(|n| n.ru.contains("защита турбины")), "{w:?}");
         assert!(!w.iter().any(|n| n.ru.contains("модель воздуха") || n.ru.contains("впрыск")), "{w:?}");
+        // 8V0906264K (1.8 TFSI CJHA, 109.125 °CRK, 150 mg): warns about 45.4 °CRK HPFP cam offset on CJSA, clean on CJHA.
+        let k264 = CalFacts { part_number: "8V0906264K".into(), engine_label: "1.8l R4 TFSI ".into(), displacement_l: Some(1.8), injector_cc_s: Some(13.98), n_tcha_max_sp_rpm: Some(185_010.0), hpfp_tdc_deg: Some(109.125), hpfp_max_mg: Some(150.0) };
+        let w_cjsa = compatibility(&fl, &k264);
+        assert!(w_cjsa.iter().any(|n| n.level == "warn" && n.en.contains("HPFP cam phasing")), "{w_cjsa:?}");
+        let w_cjha = compatibility(&preset("a3_8v_18t_fwd").unwrap(), &k264);
+        assert!(w_cjha.iter().all(|n| n.level != "warn"), "{w_cjha:?}");
     }
 }

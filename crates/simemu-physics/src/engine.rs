@@ -35,12 +35,10 @@ pub const EXHAUST_SYSTEM_K: f64 = 6.0e5;
 pub const AIR_FILTER_K: f64 = 1.0e5;
 const DIVERTER_CDA_M2: f64 = 2.5e-4;
 const COMPRESSOR_INDUCER_CDA_M2: f64 = 1.0e-3;
-/// HPFP: plunger stroke, m (area from `hpfp_stroke_cc`, UNVERIFIED); plunger TDC at this crank angle
-/// (+180·k, + exhaust cam shift): SC8S50 `c_ang_ref_vcv` = 0 °CRK ("relative crank angle displacement
-/// between TDC on cyl. 0 and TDC of the single-piston pump", DAMOS @0x8080860E) — the 4-lobe pump cam
-/// puts a plunger TDC on every cylinder TDC.
+/// HPFP: plunger stroke, m (area from `hpfp_stroke_cc`, UNVERIFIED). Plunger TDC crank angle (+180·k, + exhaust
+/// cam shift) is [`EngineProfile::hpfp_tdc_deg`] (`c_vcv_close_bas`: 154.5° on SC8O40 CJSA, 157.875° on SC8S50 CJXC,
+/// 109.125° on SC8S50/SC8H83 CJHA/CJJG; `c_ang_ref_vcv` = 0 °CRK @0x8080860E is unreferenced dead data, VERIFIED-S).
 pub const HPFP_LIFT_M: f64 = 3.2e-3;
-pub const HPFP_TDC_DEG: f64 = 0.0;
 // N276 quantity-control valve (normally open; FUSL 43.15, FR p.12026 "currentless open VCV") and the pump: delivered
 // fuel per stroke = efficiency × displaced volume after the inlet valve closed − internal loss (the plunger first
 // compresses the loss volume before the outlet opens) — profile fields `hpfp_*` (the calibration's pump model).
@@ -104,6 +102,83 @@ pub struct TimedOutputs {
     pub coil: [[Option<Drive>; 3]; 4],
     /// N276 coil current.
     pub hpfp: [Option<Drive>; 3],
+}
+
+/// Diagnostic trace of one 180 °CRK HPFP lobe cycle (previous plunger TDC → BDC → plunger TDC).
+/// Populated only when [`EngineState::hpfp_trace_enabled`] is `true`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct HpfpCycleRecord {
+    pub cycle_idx: u64,
+    pub cosim_slice_idx: u64,
+    pub t_start_s: f64,
+    pub t_tdc_s: f64,
+    pub crank_tdc_deg: f64,
+    pub crank_total_tdc_deg: f64,
+    pub cam_ex_tdc_deg: f64,
+    pub plunger_close_mm: f64,
+    pub plunger_close_speed_m_s: f64,
+    pub plunger_peak_speed_m_s: f64,
+    pub n276_cmd_active: bool,
+    pub n276_cmd_on_deg: f64,
+    pub n276_cmd_off_deg: f64,
+    pub n276_cmd_width_ms: f64,
+    pub ecu_edge_on_s: f64,
+    pub ecu_edge_off_s: f64,
+    pub plant_edge_on_s: f64,
+    pub plant_edge_off_s: f64,
+    pub solenoid_on_ms: f64,
+    pub solenoid_peak_current_a: f64,
+    pub solenoid_current_at_close_a: f64,
+    pub armature_peak_frac: f64,
+    pub valve_retracted_ever: bool,
+    pub valve_closed_ever: bool,
+    pub valve_close_crank_deg: f64,
+    pub valve_open_crank_deg: f64,
+    pub hydraulic_self_locked: bool,
+    pub effective_stroke_mm: f64,
+    pub m_hpfp_to_rail_mg: f64,
+    pub m_inj_consumed_mg: f64,
+    pub m_leak_mg: f64,
+    pub m_prv_relief_mg: f64,
+    pub m_lp_feed_mg: f64,
+    pub rail_start_mpa: f64,
+    pub rail_end_mpa: f64,
+    pub rail_mass_delta_mg: f64,
+    pub fup_bar: f64,
+    pub fup_sp_bar: f64,
+    pub pump_vol_pct: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HpfpCycleAcc {
+    initialized: bool,
+    cycle_idx: u64,
+    t_start_s: f64,
+    rail_start_pa: f64,
+    plunger_close_mm: f64,
+    plunger_close_speed_m_s: f64,
+    plunger_peak_speed_m_s: f64,
+    n276_cmd_active: bool,
+    n276_cmd_on_deg: f64,
+    n276_cmd_off_deg: f64,
+    plant_edge_on_s: f64,
+    plant_edge_off_s: f64,
+    solenoid_on_s: f64,
+    solenoid_i_a: f64,
+    solenoid_peak_current_a: f64,
+    solenoid_current_at_close_a: f64,
+    armature_peak_frac: f64,
+    valve_retracted_ever: bool,
+    valve_closed_ever: bool,
+    valve_close_crank_deg: f64,
+    valve_open_crank_deg: f64,
+    hydraulic_self_locked: bool,
+    effective_stroke_m: f64,
+    v_pump_m3: f64,
+    v_inj_m3: f64,
+    v_leak_m3: f64,
+    v_prv_m3: f64,
+    v_lp_feed_m3: f64,
 }
 
 /// One injector pulse in progress: electrical start (plant time) and width (∞ = end not known yet), s.
@@ -522,10 +597,11 @@ pub struct EngineState {
     hpfp_closed: bool,
     /// Plunger volume still to be displaced before the outlet valve opens in this stroke, m³.
     hpfp_loss_m3: f64,
-    /// N276 coil current on, time since its last current-on / current-off edge, s.
+    /// N276 coil current on, normalized armature travel `0.0..=1.0` (`1.0` = needle pulled off the inlet plate),
+    /// and latched mechanical armature retraction (`true` once travel reaches `1.0`, until it returns to `0.0`).
     vcv_current: bool,
-    vcv_since_on: f64,
-    vcv_since_off: f64,
+    vcv_armature: f64,
+    vcv_retracted: bool,
     /// Intake ports of cylinders 1..4 (MPI fuel, wall film).
     pub port: [PortFuel; 4],
     /// Fuel dissolved in the engine oil (liner wetting scraped down by the rings), kg.
@@ -537,6 +613,19 @@ pub struct EngineState {
     w_min: f64,
     w_max: f64,
     reported: [u16; 5],
+    /// Opt-in per-lobe HPFP causal & mass-balance trace (zero overhead when `false`).
+    #[serde(skip)]
+    pub hpfp_trace_enabled: bool,
+    #[serde(skip)]
+    pub hpfp_trace_slice_idx: u64,
+    #[serde(skip)]
+    pub hpfp_trace_actuator_delay_s: f64,
+    #[serde(skip)]
+    pub hpfp_trace_fw: (f64, f64, f64),
+    #[serde(skip)]
+    pub hpfp_trace: Vec<HpfpCycleRecord>,
+    #[serde(skip)]
+    hpfp_acc: HpfpCycleAcc,
 }
 
 /// Piston ring pack + skirt friction force (N, magnitude): boundary/mixed ring friction with gas
@@ -598,12 +687,12 @@ impl EngineState {
             vib: BlockVibration::default(),
             sl,
             cam_psi: [0.0, 0.0],
-            hpfp_psi: 0.0,
+            hpfp_psi: 90.0 - p.hpfp_tdc_deg,
             hpfp_closed: false,
             hpfp_loss_m3: 0.0,
             vcv_current: false,
-            vcv_since_on: f64::INFINITY,
-            vcv_since_off: f64::INFINITY,
+            vcv_armature: 0.0,
+            vcv_retracted: false,
             port: [PortFuel::default(); 4],
             oil_fuel_kg: 0.0,
             cam_torque_nm: 0.0,
@@ -613,6 +702,12 @@ impl EngineState {
             w_min: 0.0,
             w_max: 0.0,
             reported: [0; 5],
+            hpfp_trace_enabled: false,
+            hpfp_trace_slice_idx: 0,
+            hpfp_trace_actuator_delay_s: 0.0,
+            hpfp_trace_fw: (f64::NAN, f64::NAN, f64::NAN),
+            hpfp_trace: Vec::new(),
+            hpfp_acc: HpfpCycleAcc::default(),
         }
     }
 
@@ -1010,53 +1105,77 @@ impl EngineState {
 
             // HPFP plunger (4-lobe cam on the exhaust camshaft) and N276 valve.
             let shift_ex = cam_shift_at(1);
-            let psi1 = th1 - HPFP_TDC_DEG + 90.0 - shift_ex;
+            let psi1 = th1 - p.hpfp_tdc_deg + 90.0 - shift_ex;
             let psi0 = self.hpfp_psi;
             self.hpfp_psi = psi1;
             let lift = |x: f64| 0.5 * HPFP_LIFT_M * (1.0 - (2.0 * PI * x / 180.0).cos());
             let (pm0, pm1) = (psi0.rem_euclid(180.0), psi1.rem_euclid(180.0));
             // N276 coil current: timed drives as the ECU switched them, or the decoded feed [on, off) repeated on every
             // pump lobe (no off angle = held to TDC).
+            let mut active_drive: Option<Drive> = None;
             let current = match (powered, a.hpfp_close_deg) {
-                (true, _) if a.timed.is_some() => a.timed.iter().flat_map(|t| t.hpfp.iter().flatten()).any(|d| d.on_s <= t_now + h && t_now + h < d.off_s),
+                (true, _) if a.timed.is_some() => {
+                    active_drive = a
+                        .timed
+                        .iter()
+                        .flat_map(|t| t.hpfp.iter().flatten())
+                        .copied()
+                        .find(|d| d.on_s <= t_now + h && t_now + h < d.off_s);
+                    active_drive.is_some()
+                }
                 (true, Some(on)) => {
-                    let on_p = (on - HPFP_TDC_DEG + 90.0 - shift_ex).rem_euclid(180.0);
+                    let on_p = (on - p.hpfp_tdc_deg + 90.0 - shift_ex).rem_euclid(180.0);
                     let width = a.hpfp_off_deg.map_or((90.0 - on_p).rem_euclid(180.0), |off| off - on);
                     width >= 180.0 || (pm1 - on_p).rem_euclid(180.0) < width
                 }
                 _ => false,
             };
-            if current && !self.vcv_current {
-                self.vcv_since_on = 0.0;
-            } else if !current && self.vcv_current {
-                self.vcv_since_off = 0.0;
-            }
+            let prev_current = self.vcv_current;
             self.vcv_current = current;
-            self.vcv_since_on += h;
-            self.vcv_since_off += h;
-            // Armature pulled in `t_pull` after current-on, back `t_rel` after the current is off (at the earliest
-            // `t_rel` after it arrived).
-            let retracted = self.vcv_since_on >= vcv_pull_s && (current || self.vcv_since_off < vcv_rel_s || self.vcv_since_on - vcv_pull_s < vcv_rel_s);
+            // Armature travel: integrates toward full pull-in (`1.0`) over `vcv_pull_s` while coil current flows,
+            // and returns toward rest (`0.0`) over `vcv_rel_s` once current is cut. Sub-threshold diagnostic pulses
+            // (`width < vcv_pull_s`, e.g. 0.79 ms < 1.30 ms at 14.2 V) never reach `1.0` and never close the valve.
+            if current {
+                self.vcv_armature = (self.vcv_armature + h / vcv_pull_s.max(1e-6)).min(1.0);
+                if self.vcv_armature >= 1.0 - 1e-12 {
+                    self.vcv_armature = 1.0;
+                    self.vcv_retracted = true;
+                }
+            } else {
+                self.vcv_armature = (self.vcv_armature - h / vcv_rel_s.max(1e-6)).max(0.0);
+                if self.vcv_armature <= 1e-12 {
+                    self.vcv_armature = 0.0;
+                    self.vcv_retracted = false;
+                }
+            }
+            let retracted = self.vcv_retracted;
             let rising = pm1 < 90.0 && psi1 > psi0;
+            let mut closed_now = false;
+            let mut opened_at_tdc = false;
             if retracted && rising && !self.hpfp_closed {
                 self.probe.impact(t_now + h, ImpactKind::HpfpValveClose, 0, 0, env.battery_v);
                 self.hpfp_closed = true;
+                closed_now = true;
                 let fup_hpa = (self.rail_pa - env.p_amb_pa) / 100.0;
                 self.hpfp_loss_m3 = p.hpfp_loss.mg_at(w.abs() * 30.0 / PI, fup_hpa) * 1e-6 / FUEL_DENSITY_KG_M3;
             } else if self.hpfp_closed && !retracted && self.rail_pa - env.p_amb_pa < vcv_lock_pa {
                 self.hpfp_closed = false; // not self-locking yet: the returning needle pushes the plate open
             }
-            if pm0 < 90.0 && pm1 >= 90.0 || psi1 - psi0 >= 180.0 {
+            let lobe_tdc_crossed = pm0 < 90.0 && pm1 >= 90.0 || psi1 - psi0 >= 180.0;
+            if lobe_tdc_crossed {
                 if self.hpfp_closed {
                     self.probe.impact(t_now + h, ImpactKind::HpfpValveOpen, 0, 0, self.rail_pa);
+                    opened_at_tdc = true;
                 }
                 self.hpfp_closed = false;
             }
             let mut v_pump = 0.0;
+            let mut dh_closed = 0.0;
             let hpfp_out_prev = self.probe.hpfp_out;
             self.hpfp_torque_nm = 0.0;
             if self.hpfp_closed {
                 let dh = if th1 > th0 && (pm1 - pm0).abs() < 90.0 { (lift(pm1) - lift(pm0)).max(0.0) } else { 0.0 };
+                dh_closed = dh;
                 if dh > 0.0 {
                     let dv = a_pl * dh * p.hpfp_efficiency * feed;
                     let lost = dv.min(self.hpfp_loss_m3);
@@ -1265,8 +1384,147 @@ impl EngineState {
             // Rail.
             v_fuel_sum += v_inj;
             let q_leak = 1e-9 * (self.rail_pa / 1e7) * h;
-            self.rail_pa += FUEL_BULK_MODULUS_PA / v_rail * (v_pump - v_inj - q_leak);
-            self.rail_pa = self.rail_pa.clamp(env.p_amb_pa + self.lp_fuel_pa, p.rail_prv_mpa * 1e6);
+            let rail_unclamped = self.rail_pa + FUEL_BULK_MODULUS_PA / v_rail * (v_pump - v_inj - q_leak);
+            let rail_min = env.p_amb_pa + self.lp_fuel_pa;
+            let rail_max = p.rail_prv_mpa * 1e6;
+            self.rail_pa = rail_unclamped.clamp(rail_min, rail_max);
+            if self.hpfp_trace_enabled {
+                let v_prv = ((rail_unclamped - rail_max).max(0.0)) * v_rail / FUEL_BULK_MODULUS_PA;
+                let v_lp_feed = ((rail_min - rail_unclamped).max(0.0)) * v_rail / FUEL_BULK_MODULUS_PA;
+                let acc = &mut self.hpfp_acc;
+                if !acc.initialized {
+                    acc.initialized = true;
+                    acc.t_start_s = t_now;
+                    acc.rail_start_pa = rail_unclamped - FUEL_BULK_MODULUS_PA / v_rail * (v_pump - v_inj - q_leak);
+                    acc.n276_cmd_on_deg = f64::NAN;
+                    acc.n276_cmd_off_deg = f64::NAN;
+                    acc.plant_edge_on_s = f64::NAN;
+                    acc.plant_edge_off_s = f64::NAN;
+                    acc.valve_close_crank_deg = f64::NAN;
+                    acc.valve_open_crank_deg = f64::NAN;
+                }
+                let v_plunger = if h > 0.0 && (pm1 - pm0).abs() < 90.0 { (lift(pm1) - lift(pm0)) / h } else { 0.0 };
+                acc.plunger_peak_speed_m_s = acc.plunger_peak_speed_m_s.max(v_plunger);
+                // Passive RL solenoid current observer (R_total ≈ 1.25 Ω: c_r_vcv_norm 0.75 Ω + ATIC140 H+L stage RDS(on), L ≈ 1.5 mH)
+                let i_ss = if current { env.battery_v / 1.25 } else { 0.0 };
+                acc.solenoid_i_a += (i_ss - acc.solenoid_i_a) * (1.0 - (-h / 0.0012).exp());
+                acc.armature_peak_frac = acc.armature_peak_frac.max(self.vcv_armature);
+                if current {
+                    acc.solenoid_on_s += h;
+                    acc.solenoid_peak_current_a = acc.solenoid_peak_current_a.max(acc.solenoid_i_a);
+                }
+                if current && !prev_current {
+                    acc.n276_cmd_active = true;
+                    acc.n276_cmd_on_deg = self.crank_deg;
+                    if let Some(d) = active_drive {
+                        acc.plant_edge_on_s = d.on_s;
+                        if d.off_s.is_finite() {
+                            acc.plant_edge_off_s = d.off_s;
+                        }
+                    } else {
+                        acc.plant_edge_on_s = t_now + h;
+                    }
+                } else if current {
+                    if let Some(d) = active_drive.filter(|d| d.off_s.is_finite()) {
+                        acc.plant_edge_off_s = d.off_s;
+                    }
+                } else if !current && prev_current {
+                    acc.n276_cmd_off_deg = self.crank_deg;
+                    if !acc.plant_edge_off_s.is_finite() {
+                        acc.plant_edge_off_s = t_now + h;
+                    }
+                }
+                acc.valve_retracted_ever |= retracted;
+                if closed_now {
+                    acc.valve_closed_ever = true;
+                    acc.valve_close_crank_deg = self.crank_deg;
+                    acc.plunger_close_mm = lift(pm1) * 1e3;
+                    acc.plunger_close_speed_m_s = v_plunger;
+                    acc.solenoid_current_at_close_a = if current { acc.solenoid_i_a } else { 0.0 };
+                }
+                if self.hpfp_closed && !retracted && self.rail_pa - env.p_amb_pa >= vcv_lock_pa {
+                    acc.hydraulic_self_locked = true;
+                }
+                acc.effective_stroke_m += dh_closed;
+                acc.v_pump_m3 += v_pump;
+                acc.v_inj_m3 += v_inj;
+                acc.v_leak_m3 += q_leak;
+                acc.v_prv_m3 += v_prv;
+                acc.v_lp_feed_m3 += v_lp_feed;
+                if opened_at_tdc {
+                    acc.valve_open_crank_deg = self.crank_deg;
+                }
+                if lobe_tdc_crossed && w > 0.0 {
+                    let rho_mg = FUEL_DENSITY_KG_M3 * 1e6;
+                    let d_act = self.hpfp_trace_actuator_delay_s;
+                    let ecu_on = if acc.plant_edge_on_s.is_finite() { acc.plant_edge_on_s - d_act } else { f64::NAN };
+                    let ecu_off = if acc.plant_edge_off_s.is_finite() { acc.plant_edge_off_s - d_act } else { f64::NAN };
+                    let cmd_w_ms = if acc.plant_edge_on_s.is_finite() && acc.plant_edge_off_s.is_finite() {
+                        (acc.plant_edge_off_s - acc.plant_edge_on_s) * 1e3
+                    } else {
+                        acc.solenoid_on_s * 1e3
+                    };
+                    let rail_delta_mg = (self.rail_pa - acc.rail_start_pa) * v_rail / FUEL_BULK_MODULUS_PA * rho_mg;
+                    let (fup_bar, fup_sp_bar, pump_vol_pct) = self.hpfp_trace_fw;
+                    let next_idx = acc.cycle_idx + 1;
+                    let keep_i = acc.solenoid_i_a;
+                    self.hpfp_trace.push(HpfpCycleRecord {
+                        cycle_idx: acc.cycle_idx,
+                        cosim_slice_idx: self.hpfp_trace_slice_idx,
+                        t_start_s: acc.t_start_s,
+                        t_tdc_s: t_now + h,
+                        crank_tdc_deg: self.crank_deg,
+                        crank_total_tdc_deg: th1,
+                        cam_ex_tdc_deg: ((th1 - shift_ex) * 0.5).rem_euclid(360.0),
+                        plunger_close_mm: acc.plunger_close_mm,
+                        plunger_close_speed_m_s: acc.plunger_close_speed_m_s,
+                        plunger_peak_speed_m_s: acc.plunger_peak_speed_m_s,
+                        n276_cmd_active: acc.n276_cmd_active,
+                        n276_cmd_on_deg: acc.n276_cmd_on_deg,
+                        n276_cmd_off_deg: acc.n276_cmd_off_deg,
+                        n276_cmd_width_ms: cmd_w_ms,
+                        ecu_edge_on_s: ecu_on,
+                        ecu_edge_off_s: ecu_off,
+                        plant_edge_on_s: acc.plant_edge_on_s,
+                        plant_edge_off_s: acc.plant_edge_off_s,
+                        solenoid_on_ms: acc.solenoid_on_s * 1e3,
+                        solenoid_peak_current_a: acc.solenoid_peak_current_a,
+                        solenoid_current_at_close_a: acc.solenoid_current_at_close_a,
+                        armature_peak_frac: acc.armature_peak_frac,
+                        valve_retracted_ever: acc.valve_retracted_ever,
+                        valve_closed_ever: acc.valve_closed_ever,
+                        valve_close_crank_deg: acc.valve_close_crank_deg,
+                        valve_open_crank_deg: acc.valve_open_crank_deg,
+                        hydraulic_self_locked: acc.hydraulic_self_locked,
+                        effective_stroke_mm: acc.effective_stroke_m * 1e3,
+                        m_hpfp_to_rail_mg: acc.v_pump_m3 * rho_mg,
+                        m_inj_consumed_mg: acc.v_inj_m3 * rho_mg,
+                        m_leak_mg: acc.v_leak_m3 * rho_mg,
+                        m_prv_relief_mg: acc.v_prv_m3 * rho_mg,
+                        m_lp_feed_mg: acc.v_lp_feed_m3 * rho_mg,
+                        rail_start_mpa: acc.rail_start_pa * 1e-6,
+                        rail_end_mpa: self.rail_pa * 1e-6,
+                        rail_mass_delta_mg: rail_delta_mg,
+                        fup_bar,
+                        fup_sp_bar,
+                        pump_vol_pct,
+                    });
+                    self.hpfp_acc = HpfpCycleAcc {
+                        initialized: true,
+                        cycle_idx: next_idx,
+                        t_start_s: t_now + h,
+                        rail_start_pa: self.rail_pa,
+                        solenoid_i_a: keep_i,
+                        n276_cmd_on_deg: f64::NAN,
+                        n276_cmd_off_deg: f64::NAN,
+                        plant_edge_on_s: f64::NAN,
+                        plant_edge_off_s: f64::NAN,
+                        valve_close_crank_deg: f64::NAN,
+                        valve_open_crank_deg: f64::NAN,
+                        ..Default::default()
+                    };
+                }
+            }
 
             // Intake manifold (isothermal plenum).
             self.p_intake_pa = (self.p_intake_pa + R_AIR * self.t_intake_k / p.intake_volume_m3 * d_im).max(1_000.0);
@@ -1683,22 +1941,24 @@ mod tests {
         assert!((e.cyl[0].last.ign_deg - spark_deg).abs() < 1.0, "spark at the end of the dwell: {:.1} vs {spark_deg:.1} °ATDC", e.cyl[0].last.ign_deg);
     }
 
-    /// N276 (normally open): the zero-delivery pulse the SC800S50 firmware sends at idle (VERIFIED-T, ≈ 1300 rpm:
-    /// current on 22.5 °CRK before plunger TDC, off 6 °CRK later) must not deliver — the armature arrives after TDC,
-    /// in the suction stroke, and returns before BDC — while the same current-on with the current held across BDC
-    /// (start / maximum mode) delivers the full stroke, and a closing in the up-stroke delivers the part after it.
+    /// N276 (normally open): the zero-delivery diagnostic pulse the SC800S50 firmware sends at idle (`PUMP_VOL = 0`,
+    /// VERIFIED-T, ≈ 1300 rpm: current on at `c_vcv_close_bas` ≈ 157.5 °CRK, off 6.1 °CRK = 0.78 ms later) must not
+    /// deliver (both sub-threshold `< t_pull` and timed at plunger TDC into the suction stroke), nor does a full
+    /// pull-in pulse that finishes pulling in after plunger TDC; holding current across BDC delivers the full stroke;
+    /// and a valid pull-in pulse (`width >= t_pull`) closing 30° before plunger TDC self-locks for a partial stroke.
     #[test]
     fn hpfp_valve_closes_only_in_the_up_stroke() {
         let p = EngineProfile::ea888_20t_cjxc_is38();
-        let lead = 22.5;
-        let zero = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(180.0 - lead), Some(180.0 - lead + 6.1)), 20.0);
-        assert!((zero - 3.0).abs() < 0.05, "min-delivery pulse must leave the rail alone: {zero:.2} MPa");
-        let held = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(180.0 - lead), Some(180.0 - lead + 150.0)), 2.0);
-        assert!(held > 15.0, "current held across BDC = full stroke: {held:.2} MPa");
-        // Closing 30 ° before TDC (current on 30 ° + the delay earlier, short pulse): a partial stroke after the
-        // self-locking pressure is passed.
+        let tdc = p.hpfp_tdc_deg;
         let d = crate::sensors::interp(14.0, p.hpfp_vcv_close_delay_ms) * 1e-3 * 1300.0 * 6.0;
-        let part = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(150.0 - d), Some(150.0 - d + 6.1)), 2.0);
+        let w_act = d + 6.0; // actuation pulse width exceeding pull-in delay (FR `ip_t_vcv_open_add` ≈ 3.8..4.7 ms)
+        let diag = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(tdc - 0.4), Some(tdc - 0.4 + 6.1)), 20.0);
+        assert!((diag - 3.0).abs() < 0.05, "sub-threshold diagnostic pulse at TDC must not deliver: {diag:.2} MPa");
+        let suction = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(tdc - 0.5 * d), Some(tdc - 0.5 * d + w_act)), 20.0);
+        assert!((suction - 3.0).abs() < 0.05, "pull-in arriving after TDC in suction stroke must not deliver: {suction:.2} MPa");
+        let held = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(tdc - 22.5), Some(tdc - 22.5 + 150.0)), 2.0);
+        assert!(held > 15.0, "current held across BDC = full stroke: {held:.2} MPa");
+        let part = hpfp_run(&p, 1300.0, 3.0, |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(tdc - 30.0 - d), Some(tdc - 30.0 - d + w_act)), 2.0);
         assert!(part > 3.5 && part < held, "partial delivery: {part:.2} MPa");
     }
 
@@ -1821,5 +2081,403 @@ mod tests {
         assert_eq!(e.throttle_deg, 0.0, "lower stop");
         run(&mut e, Some(0.0), 0.3);
         assert_eq!(e.throttle_deg, lh, "limp-home spring opens it again");
+    }
+
+    /// Regression 1 (§9): N276 pulse width shorter than mechanical pull-in time (`0.79 ms < 1.30 ms` at 14.2 V,
+    /// e.g. SC8S50 `PUMP_VOL = 0` diagnostic pulse `108.76°..113.52°` at 1000 rpm) partially moves the armature
+    /// (`< 1.0`) and returns to rest without ever closing the valve or delivering fuel.
+    #[test]
+    fn hpfp_unit_subthreshold_pulse_never_closes_valve() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        let mut e = EngineState::new(&p, 101_325.0, 293.15);
+        e.hpfp_trace_enabled = true;
+        let rpm = 1000.0;
+        e.set_speed(rpm * PI / 30.0);
+        e.rail_pa = 5.0e6;
+        e.lp_fuel_pa = 0.6e6;
+        let mut env = env();
+        env.battery_v = 14.2;
+        // 0.79 ms = 4.74 °CRK at 1000 rpm, placed mid-compression stroke (60°..64.74° before 109.125° TDC)
+        // so even if placed squarely in the rising stroke, width < pull-in must not close N276.
+        let a = EcuOutputs {
+            main_relay: Some(true),
+            lpfp_duty: Some(1.0),
+            hpfp_close_deg: Some(60.0),
+            hpfp_off_deg: Some(64.74),
+            ..Default::default()
+        };
+        let dt = 1e-4;
+        for _ in 0..3000 {
+            e.set_speed(rpm * PI / 30.0);
+            e.step(&p, &a, &env, 0.0, 0.0, dt);
+            env.t_s += dt;
+        }
+        assert!(e.hpfp_trace.len() >= 8, "expected >= 8 lobes, got {}", e.hpfp_trace.len());
+        for r in &e.hpfp_trace {
+            assert!(r.armature_peak_frac > 0.50 && r.armature_peak_frac < 0.75, "partial armature travel: {}", r.armature_peak_frac);
+            assert!(!r.valve_retracted_ever, "armature must not reach full pull-in");
+            assert!(!r.valve_closed_ever, "N276 must never close on sub-threshold pulse");
+            assert_eq!(r.m_hpfp_to_rail_mg, 0.0, "zero fuel delivered");
+        }
+        assert!(e.rail_pa < 5.0e6, "rail pressure must only decay slightly by leakage: {}", e.rail_pa);
+    }
+
+    /// Regression 2 (§9): An N276 pulse crossing multiple 1.0 ms co-simulation slice boundaries (`off_s = ∞` while
+    /// active, resolved to finite `off_s` in a later slice) delivers the exact same fuel mass as an unsplit pulse.
+    #[test]
+    fn hpfp_unit_pulse_crossing_cosim_slice_boundary() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        let rpm = 1000.0; // 6 °CRK/ms; lobe 0 rises 19.125°..109.125° => t = 3.19..18.19 ms from crank_deg = 0
+        let (on_s, off_s) = (6.4e-3, 12.7e-3); // 6.3 ms pulse crossing 7 slice boundaries (6..13 ms)
+        let run_case = |split_across_slices: bool| -> (f64, f64) {
+            let mut e = EngineState::new(&p, 101_325.0, 293.15);
+            e.hpfp_trace_enabled = true;
+            e.set_speed(rpm * PI / 30.0);
+            e.rail_pa = 5.0e6;
+            e.lp_fuel_pa = 0.6e6;
+            let mut env = env();
+            env.battery_v = 14.0;
+            let slice_dt = 1e-3;
+            for k in 0..25 {
+                let t_slice_start = k as f64 * slice_dt;
+                let hpfp_drive = if split_across_slices {
+                    if t_slice_start + slice_dt <= on_s {
+                        None
+                    } else if t_slice_start < off_s {
+                        // Rising edge already seen, falling edge not yet observed by plant until slice containing off_s ends
+                        Some(Drive { on_s, off_s: if t_slice_start >= 12.0e-3 { off_s } else { f64::INFINITY } })
+                    } else {
+                        Some(Drive { on_s, off_s })
+                    }
+                } else {
+                    Some(Drive { on_s, off_s })
+                };
+                let a = EcuOutputs {
+                    main_relay: Some(true),
+                    lpfp_duty: Some(1.0),
+                    timed: Some(TimedOutputs { hpfp: [hpfp_drive, None, None], ..Default::default() }),
+                    ..Default::default()
+                };
+                e.set_speed(rpm * PI / 30.0);
+                e.step(&p, &a, &env, 0.0, 0.0, slice_dt);
+                env.t_s += slice_dt;
+            }
+            let total_mg: f64 = e.hpfp_trace.iter().map(|r| r.m_hpfp_to_rail_mg).sum();
+            (e.rail_pa, total_mg)
+        };
+        let (rail_unsplit, mg_unsplit) = run_case(false);
+        let (rail_split, mg_split) = run_case(true);
+        assert!(mg_unsplit > 40.0, "expected substantial delivery, got {mg_unsplit:.2} mg");
+        assert!((mg_split - mg_unsplit).abs() < 1e-9, "slice-crossing pulse mass mismatch: {mg_split} vs {mg_unsplit}");
+        assert!((rail_split - rail_unsplit).abs() < 1e-3, "slice-crossing rail pressure mismatch: {rail_split} vs {rail_unsplit}");
+    }
+
+    /// Regression 3 (§9): Zero requested delivery (both uncommanded N276 and SC8S50 `PUMP_VOL = 0` TDC diagnostic
+    /// pulses `108.76°..113.52°`) produces strictly zero HPFP rail delivery at both low and high rail pressures.
+    #[test]
+    fn hpfp_unit_zero_requested_delivery() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        for &rail_mpa in &[4.5, 18.0] {
+            let p_none = hpfp_run(&p, 1000.0, rail_mpa, |_| {}, 10.0);
+            assert!(p_none <= rail_mpa && rail_mpa - p_none < 0.08, "no command at {rail_mpa} MPa -> {p_none} MPa");
+            let p_diag = hpfp_run(
+                &p,
+                1000.0,
+                rail_mpa,
+                |a| (a.hpfp_close_deg, a.hpfp_off_deg) = (Some(108.76), Some(113.52)),
+                10.0,
+            );
+            assert!((p_diag - p_none).abs() < 1e-9, "0.79 ms TDC diagnostic pulse must match zero-command delivery: {p_diag} vs {p_none}");
+        }
+    }
+
+    /// Regression 4 (§9): Minimum and maximum effective delivery scale monotonically with closing angle across the
+    /// compression stroke (`19.125°..109.125°` on CJHA) and are bounded by `hpfp_stroke_cc · ρ · η - hpfp_loss`.
+    #[test]
+    fn hpfp_unit_min_and_max_effective_delivery() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        let rpm = 1000.0;
+        let tdc = p.hpfp_tdc_deg;
+        let pull_deg = crate::sensors::interp(14.0, p.hpfp_vcv_close_delay_ms) * 1e-3 * rpm * 6.0;
+        let single_lobe = |close_before_tdc_deg: f64| -> HpfpCycleRecord {
+            let mut e = EngineState::new(&p, 101_325.0, 293.15);
+            e.hpfp_trace_enabled = true;
+            e.set_speed(rpm * PI / 30.0);
+            e.rail_pa = 4.0e6;
+            e.lp_fuel_pa = 0.6e6;
+            let mut env = env();
+            env.battery_v = 14.0;
+            let on_deg = tdc - close_before_tdc_deg - pull_deg;
+            let a = EcuOutputs {
+                main_relay: Some(true),
+                lpfp_duty: Some(1.0),
+                hpfp_close_deg: Some(on_deg),
+                hpfp_off_deg: Some(tdc),
+                ..Default::default()
+            };
+            let dt = 5e-5;
+            for _ in 0..(0.12 / dt) as usize {
+                e.set_speed(rpm * PI / 30.0);
+                e.step(&p, &a, &env, 0.0, 0.0, dt);
+                env.t_s += dt;
+            }
+            e.hpfp_trace[1]
+        };
+        let m_min = single_lobe(12.0).m_hpfp_to_rail_mg;
+        let m_mid = single_lobe(45.0).m_hpfp_to_rail_mg;
+        let r_max = single_lobe(89.5);
+        let m_max = r_max.m_hpfp_to_rail_mg;
+        let m_eff_bound = p.hpfp_stroke_cc * 1e-6 * FUEL_DENSITY_KG_M3 * p.hpfp_efficiency * 1e6;
+        let loss_at_close = p.hpfp_loss.mg_at(rpm, (r_max.rail_start_mpa * 1e6 - 101_325.0) / 100.0);
+        assert!(m_min > 0.2 && m_min < 15.0, "small late-stroke delivery: {m_min:.2} mg");
+        assert!(m_mid > m_min + 25.0 && m_mid < m_max - 25.0, "monotonic mid-stroke delivery: min={m_min:.2} mid={m_mid:.2} max={m_max:.2}");
+        assert!(
+            (m_max - (m_eff_bound - loss_at_close)).abs() < 1.0 && m_max <= m_eff_bound,
+            "full-stroke delivery {m_max:.2} mg must match theoretical η·c_mfp_max - loss ({:.2} - {:.2} = {:.2} mg)",
+            m_eff_bound,
+            loss_at_close,
+            m_eff_bound - loss_at_close
+        );
+    }
+
+    /// Regression 5 (§9): Plunger TDC phasing follows `p.hpfp_tdc_deg + shift_ex` (`109.125°` on CJHA vs `154.5°` on CJSA)
+    /// and shifts identically when the exhaust camshaft phaser moves.
+    #[test]
+    fn hpfp_unit_plunger_phasing_and_cam_shift() {
+        for (mut p, expected_tdc, ex_shift) in [
+            (EngineProfile::ea888_18t_cjha_is12(), 109.125, 0.0),
+            (EngineProfile::ea888_18t_cjsa_is12(), 154.500, 0.0),
+            (EngineProfile::ea888_18t_cjsa_is12(), 154.500, 18.0),
+        ] {
+            if ex_shift == 0.0 {
+                p.mech.exhaust.phaser_range_deg = 0.0;
+            }
+            let mut e = EngineState::new(&p, 101_325.0, 293.15);
+            e.hpfp_trace_enabled = true;
+            e.vt.phaser[1].angle_deg = ex_shift;
+            let rpm = 1000.0;
+            e.set_speed(rpm * PI / 30.0);
+            e.rail_pa = 5.0e6;
+            e.lp_fuel_pa = 0.6e6;
+            let mut env = env();
+            env.battery_v = 14.0;
+            let tdc_eff = expected_tdc + ex_shift;
+            // Command closure only inside the rising stroke `[tdc_eff - 55°, tdc_eff - 5°]`.
+            let a = EcuOutputs {
+                main_relay: Some(true),
+                lpfp_duty: Some(1.0),
+                hpfp_close_deg: Some(tdc_eff - 55.0),
+                hpfp_off_deg: Some(tdc_eff - 5.0),
+                ..Default::default()
+            };
+            let dt = 5e-5;
+            for _ in 0..(0.12 / dt) as usize {
+                e.set_speed(rpm * PI / 30.0);
+                e.vt.phaser[1].angle_deg = ex_shift;
+                e.step(&p, &a, &env, 0.0, 0.0, dt);
+                env.t_s += dt;
+            }
+            let r = &e.hpfp_trace[1];
+            let rem = (r.crank_tdc_deg - tdc_eff).rem_euclid(180.0);
+            let err_deg = rem.min(180.0 - rem);
+            assert!(err_deg < 0.5, "plunger TDC {:.2}° must match {:.2}° (err {err_deg:.2}°)", r.crank_tdc_deg, tdc_eff);
+            assert!(r.m_hpfp_to_rail_mg > 40.0, "expected active pumping at phased window, got {:.2} mg", r.m_hpfp_to_rail_mg);
+        }
+    }
+
+    /// Regression 6 (§9): Hydraulic self-locking (`rail - p_amb >= hpfp_vcv_lock_mpa = 2.0 MPa`) keeps N276 closed
+    /// until plunger TDC after coil current is cut, whereas below `2.0 MPa` the valve unlocks and reopens after `vcv_rel_s`.
+    #[test]
+    fn hpfp_unit_hydraulic_self_lock_and_unlock() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        let rpm = 1000.0;
+        let tdc = p.hpfp_tdc_deg;
+        // Short 1.6 ms = 9.6° pulse early in compression stroke (`tdc - 75° .. tdc - 65.4°`): closes around `tdc - 67.2°`
+        // and releases armature ~3° after current cut (`tdc - 62.4°`), well before TDC.
+        let run_at_rail = |rail_mpa: f64| -> HpfpCycleRecord {
+            let mut e = EngineState::new(&p, 101_325.0, 293.15);
+            e.hpfp_trace_enabled = true;
+            e.set_speed(rpm * PI / 30.0);
+            e.rail_pa = rail_mpa * 1e6;
+            e.lp_fuel_pa = 0.6e6;
+            let mut env = env();
+            env.battery_v = 14.0;
+            let a = EcuOutputs {
+                main_relay: Some(true),
+                lpfp_duty: Some(1.0),
+                hpfp_close_deg: Some(tdc - 75.0),
+                hpfp_off_deg: Some(tdc - 65.4),
+                ..Default::default()
+            };
+            let dt = 5e-5;
+            for _ in 0..(0.08 / dt) as usize {
+                e.set_speed(rpm * PI / 30.0);
+                // Hold rail pressure regime (below or above 2.0 MPa gauge) across lobe 0
+                e.rail_pa = rail_mpa * 1e6;
+                e.step(&p, &a, &env, 0.0, 0.0, dt);
+                env.t_s += dt;
+            }
+            e.hpfp_trace[0]
+        };
+        let unlocked = run_at_rail(1.2); // 1.1 MPa gauge < 2.0 MPa lock threshold
+        let locked = run_at_rail(4.5); // 4.4 MPa gauge > 2.0 MPa lock threshold
+        assert!(unlocked.valve_closed_ever && !unlocked.hydraulic_self_locked, "must unlock below 2 MPa: {unlocked:?}");
+        assert!(locked.valve_closed_ever && locked.hydraulic_self_locked, "must self-lock above 2 MPa: {locked:?}");
+        assert!(
+            locked.m_hpfp_to_rail_mg > 3.0 * unlocked.m_hpfp_to_rail_mg,
+            "self-locked stroke ({:.2} mg) must deliver far more than unlocked brief closure ({:.2} mg)",
+            locked.m_hpfp_to_rail_mg,
+            unlocked.m_hpfp_to_rail_mg
+        );
+    }
+
+    /// Regression 7 (§9): Exact conservation of fuel mass in the high-pressure rail across LP feed, HPFP pumping,
+    /// DI injection, rail leakage, and mechanical PRV relief (`Δm_rail == m_hpfp + m_lp_feed - m_inj - m_leak - m_prv`).
+    #[test]
+    fn hpfp_unit_rail_fuel_mass_balance() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        let mut e = EngineState::new(&p, 101_325.0, 293.15);
+        e.hpfp_trace_enabled = true;
+        let rpm = 1200.0;
+        e.set_speed(rpm * PI / 30.0);
+        e.rail_pa = 0.2e6; // starts below LP feed (0.6 MPa) so LP check-valve feed is also exercised
+        e.lp_fuel_pa = 0.6e6;
+        let mut env = env();
+        env.battery_v = 14.0;
+        let dt = 1e-4;
+        for k in 0..3500 {
+            let t = k as f64 * dt;
+            // Periodic DI pulses every 25 ms + full HPFP pumping so rail climbs from 0.2 MPa all the way to 23.0 MPa PRV!
+            let di_idx = (t / 0.025).floor();
+            let di_on = di_idx * 0.025 + 0.005;
+            let mut timed = TimedOutputs {
+                hpfp: [Some(Drive { on_s: 0.0, off_s: 1.0 }), None, None],
+                ..Default::default()
+            };
+            timed.di[0] = [Some(Drive { on_s: di_on, off_s: di_on + 0.0012 }), None, None];
+            let a = EcuOutputs {
+                main_relay: Some(true),
+                lpfp_duty: Some(1.0),
+                timed: Some(timed),
+                ..Default::default()
+            };
+            e.set_speed(rpm * PI / 30.0);
+            e.step(&p, &a, &env, 0.0, 0.0, dt);
+            env.t_s += dt;
+        }
+        assert!(e.hpfp_trace.len() >= 10);
+        let (mut sum_hpfp, mut sum_lp, mut sum_inj, mut sum_leak, mut sum_prv, mut sum_delta) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for r in &e.hpfp_trace {
+            let net = r.m_hpfp_to_rail_mg + r.m_lp_feed_mg - r.m_inj_consumed_mg - r.m_leak_mg - r.m_prv_relief_mg;
+            assert!(
+                (r.rail_mass_delta_mg - net).abs() < 1e-9,
+                "cycle {} mass balance error: delta={} vs net={}",
+                r.cycle_idx,
+                r.rail_mass_delta_mg,
+                net
+            );
+            sum_hpfp += r.m_hpfp_to_rail_mg;
+            sum_lp += r.m_lp_feed_mg;
+            sum_inj += r.m_inj_consumed_mg;
+            sum_leak += r.m_leak_mg;
+            sum_prv += r.m_prv_relief_mg;
+            sum_delta += r.rail_mass_delta_mg;
+        }
+        assert!(sum_lp > 1.0 && sum_hpfp > 500.0 && sum_inj > 50.0 && sum_leak > 0.01 && sum_prv > 100.0,
+            "all 5 mass-balance terms must be exercised: lp={sum_lp:.1} hpfp={sum_hpfp:.1} inj={sum_inj:.1} leak={sum_leak:.3} prv={sum_prv:.1}");
+        assert!((sum_delta - (sum_hpfp + sum_lp - sum_inj - sum_leak - sum_prv)).abs() < 1e-8);
+    }
+
+    /// Regression 8 (§9): 720° crank-angle wraparound — all 4 pump lobes across a 720° engine cycle (including lobe 4
+    /// whose compression stroke `694.5°..784.5° ≡ 64.5°` on CJSA and `649.125°..739.125° ≡ 19.125°` on CJHA crosses 720°)
+    /// deliver uniform fuel mass without phase glitch or missed stroke.
+    #[test]
+    fn hpfp_unit_720_deg_wraparound() {
+        for p in [EngineProfile::ea888_18t_cjha_is12(), EngineProfile::ea888_18t_cjsa_is12()] {
+            let mut e = EngineState::new(&p, 101_325.0, 293.15);
+            e.hpfp_trace_enabled = true;
+            let rpm = 1000.0;
+            e.set_speed(rpm * PI / 30.0);
+            e.rail_pa = 6.0e6;
+            e.lp_fuel_pa = 0.6e6;
+            let mut env = env();
+            env.battery_v = 14.0;
+            let dt = 5e-5;
+            // Drive one identical 4.0 ms TimedOutputs pulse at `tdc_k - 50°` on every lobe k = 0..8 (two full 720° revolutions).
+            let deg_per_s = rpm * 6.0;
+            let mut lobe_pulses = Vec::new();
+            for k in 0..10 {
+                let tdc_total_deg = p.hpfp_tdc_deg + 180.0 * k as f64;
+                let on_deg = tdc_total_deg - 50.0;
+                if on_deg >= 0.0 {
+                    let on_s = on_deg / deg_per_s;
+                    lobe_pulses.push(Drive { on_s, off_s: on_s + 4.0e-3 });
+                }
+            }
+            for step_i in 0..(0.26 / dt) as usize {
+                let t = step_i as f64 * dt;
+                let mut near = [None; 3];
+                for (slot, d) in lobe_pulses.iter().copied().filter(|d| d.off_s >= t - 2e-3 && d.on_s <= t + 0.02).take(3).enumerate() {
+                    near[slot] = Some(d);
+                }
+                let a = EcuOutputs {
+                    main_relay: Some(true),
+                    lpfp_duty: Some(1.0),
+                    timed: Some(TimedOutputs { hpfp: near, ..Default::default() }),
+                    ..Default::default()
+                };
+                e.set_speed(rpm * PI / 30.0);
+                e.rail_pa = 6.0e6; // keep constant rail pressure so hpfp_loss is identical on every lobe
+                e.step(&p, &a, &env, 0.0, 0.0, dt);
+                env.t_s += dt;
+            }
+            // Lobes 1..=6 span > 1080 °CRK across the 720° wraparound boundary.
+            let masses: Vec<f64> = e.hpfp_trace[1..=6].iter().map(|r| r.m_hpfp_to_rail_mg).collect();
+            let (m_min, m_max) = (masses.iter().copied().fold(f64::MAX, f64::min), masses.iter().copied().fold(0.0, f64::max));
+            assert!(m_min > 40.0, "expected active delivery on all 4 wrapped lobes: {masses:?}");
+            assert!(m_max - m_min < 0.25, "720° wraparound must not perturb per-lobe delivery: {masses:?}");
+        }
+    }
+
+    /// Regression 9 (§9): Mechanical pressure-relief valve (`rail_prv_mpa = 23.0 MPa` = 230 bar) clamps rail pressure
+    /// at the PRV threshold under sustained over-pumping, vents the exact excess fuel mass, and reseats cleanly once
+    /// over-pumping ceases.
+    #[test]
+    fn hpfp_unit_mechanical_prv_relief() {
+        let p = EngineProfile::ea888_18t_cjha_is12();
+        let mut e = EngineState::new(&p, 101_325.0, 293.15);
+        e.hpfp_trace_enabled = true;
+        let rpm = 1000.0;
+        e.set_speed(rpm * PI / 30.0);
+        e.rail_pa = 21.5e6;
+        e.lp_fuel_pa = 0.6e6;
+        let mut env = env();
+        env.battery_v = 14.0;
+        let a_pump = EcuOutputs {
+            main_relay: Some(true),
+            lpfp_duty: Some(1.0),
+            hpfp_close_deg: Some(p.hpfp_tdc_deg - 80.0),
+            hpfp_off_deg: Some(p.hpfp_tdc_deg),
+            ..Default::default()
+        };
+        let a_off = EcuOutputs { main_relay: Some(true), lpfp_duty: Some(1.0), ..Default::default() };
+        let dt = 1e-4;
+        for _ in 0..1200 {
+            e.set_speed(rpm * PI / 30.0);
+            e.step(&p, &a_pump, &env, 0.0, 0.0, dt);
+            env.t_s += dt;
+            assert!(e.rail_pa <= p.rail_prv_mpa * 1e6 + 1.0, "rail exceeded PRV setpoint: {}", e.rail_pa);
+        }
+        let prv_vented: f64 = e.hpfp_trace.iter().map(|r| r.m_prv_relief_mg).sum();
+        assert!(prv_vented > 150.0, "PRV must vent excess pumped mass at 230 bar: {prv_vented:.1} mg");
+        assert!((e.rail_pa - p.rail_prv_mpa * 1e6).abs() < 0.05e6, "rail clamped near 23.0 MPa: {}", e.rail_pa / 1e6);
+        let idx_after_off = e.hpfp_trace.len();
+        for _ in 0..800 {
+            e.set_speed(rpm * PI / 30.0);
+            e.step(&p, &a_off, &env, 0.0, 0.0, dt);
+            env.t_s += dt;
+        }
+        let prv_after_off: f64 = e.hpfp_trace[idx_after_off..].iter().map(|r| r.m_prv_relief_mg).sum();
+        assert_eq!(prv_after_off, 0.0, "PRV must reseat immediately once pumping stops");
     }
 }

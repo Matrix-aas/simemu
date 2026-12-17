@@ -199,6 +199,8 @@ pub fn cal_facts(flash: &[u8], damos: &DamosDatabase) -> CalFacts {
         displacement_l: val("c_dpl").or_else(|| val("c_eng_vol")),
         injector_cc_s: injector_fit(flash, damos),
         n_tcha_max_sp_rpm: val("c_n_tcha_max_sp"),
+        hpfp_tdc_deg: val("c_vcv_close_bas"),
+        hpfp_max_mg: val("c_mfp_max"),
     }
 }
 

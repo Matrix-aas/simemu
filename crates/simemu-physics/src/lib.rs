@@ -38,7 +38,7 @@ pub mod wastegate;
 pub use atmosphere::{Ambient, AmbientState};
 pub use driveline::{DriveEnv, DrivelineState, Selector, TcuOutputs, REVERSE};
 pub use vehicle::{AwdOutputs, ChassisDynoHw};
-pub use engine::{CoilCmd, Drive, EcuOutputs, EngineEnv, EngineState, InjPulse, TimedOutputs};
+pub use engine::{CoilCmd, Drive, EcuOutputs, EngineEnv, EngineState, HpfpCycleRecord, InjPulse, TimedOutputs};
 pub use sensors::{EdgeSource, SensorEdge};
 pub use profiles::{DrivetrainPresetId, DrivetrainProfile, EnginePresetId, EngineProfile};
 pub use telemetry::{PlantTelemetry, PS_PER_KW};

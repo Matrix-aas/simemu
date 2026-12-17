@@ -20,6 +20,8 @@ use std::f64::consts::PI;
 pub enum EnginePresetId {
     /// 1.8 TSI EA888 Gen3 CJSA/CJSB + IHI IS12 (Octavia A7 FL 2019 — the car this project was built for).
     Ea888_18tCjsaIs12,
+    /// 1.8 TFSI EA888 Gen3 CJHA/CJJG (single-VVT intake-only, DI-only, 109.125 °CRK HPFP cam) + IHI IS12.
+    Ea888_18tCjhaIs12,
     /// Same 1.8 block with an IHI IS38 hybrid turbo and 60 mm FMIC.
     Ea888_18tIs38Hybrid,
     /// High-mileage 1.8 TSI CJSA long block + IHI IS38 with stock intercooler.
@@ -79,6 +81,14 @@ pub const THROTTLE_CDA_EA888_GEN3: [(f64, f64); 16] = [
     (0.0, 0.0599), (1.0066, 0.0849), (1.5026, 0.1100), (2.0059, 0.1341), (3.0052, 0.1904), (4.5005, 0.2646),
     (7.0024, 0.4515), (10.0003, 0.7179), (12.9982, 1.0371), (17.0027, 1.6299), (20.9998, 2.1699),
     (25.0043, 2.7502), (30.0008, 3.6603), (40.0011, 5.9697), (60.0016, 12.7503), (80.0022, 20.0003),
+];
+
+/// 8V0906264K / 264F calibrations' `ip_ar_thr_bas` (SC8S50 layout @0x8084BE3C, SC8H83 @0x8082F300; VERIFIED-S as
+/// those firmwares' characteristic of their throttle), axis as [`THROTTLE_CDA_EA888_GEN3`].
+pub const THROTTLE_CDA_CJHA: [(f64, f64); 16] = [
+    (0.0, 0.0671), (1.0066, 0.0957), (1.5026, 0.1171), (2.0059, 0.1431), (3.0052, 0.2030), (4.5005, 0.2754),
+    (7.0024, 0.4596), (10.0003, 0.7197), (12.9982, 1.1328), (17.0027, 1.7166), (20.9998, 2.3702),
+    (25.0043, 3.0050), (30.0008, 3.9992), (40.0011, 6.5213), (60.0016, 13.8643), (80.0022, 23.7063),
 ];
 
 /// Electronic throttle actuator: DC motor + gear against the limp-home spring pair, referred to the throttle
@@ -280,9 +290,11 @@ pub struct EngineProfile {
     /// ∝ √ΔP), and the electrical time before fuel flows (opening delay − closing delay), ms.
     pub injector_flow_cc_s: f64,
     pub injector_dead_time_ms: f64,
-    /// HPFP displacement per plunger stroke, cm³, and cam lobes per camshaft revolution.
+    /// HPFP displacement per plunger stroke, cm³, cam lobes per camshaft revolution, and plunger TDC crank angle
+    /// (+180·k, + exhaust cam shift) at passive exhaust-cam rest (`c_vcv_close_bas`), °CRK.
     pub hpfp_stroke_cc: f64,
     pub hpfp_lobes: f64,
+    pub hpfp_tdc_deg: f64,
     pub rail_volume_cc: f64,
     /// Mechanical pressure-relief valve opening pressure, MPa.
     pub rail_prv_mpa: f64,
@@ -405,9 +417,11 @@ impl EngineProfile {
             injector_flow_cc_s: 14.12,
             injector_dead_time_ms: 0.017,
             // Theoretical stroke volume = SC8O40 `c_mfp_max` 174.5 mg per pump stroke @0x808085C6 at 745 kg/m³
-            // (VERIFIED-S).
+            // (VERIFIED-S); 4-lobe cam TDC at passive exhaust-cam rest = SC8O40 `c_vcv_close_bas` 154.500 °CRK
+            // @0x8080864C (`ANG_REF_VCV` in `0x80178EBA`, VERIFIED-S).
             hpfp_stroke_cc: 0.2342,
-            hpfp_lobes: 4.0, // UNVERIFIED (EA888 Gen3 HPFP cam believed 4-lobe)
+            hpfp_lobes: 4.0,
+            hpfp_tdc_deg: 154.5,
             // High-pressure volume between pump outlet and injectors (rail + line), UNVERIFIED. 25 cm³ made one
             // pump stroke move the rail by ≈ 0.64 bar/mg, so the firmware's rail controller (P part 1.5 mg/bar,
             // `ip_fuel_mass_req_p_ctl` @0x8080189E) overshot by 2–4 MPa per stroke at idle; 50 cm³ (0.32 bar/mg)
@@ -472,6 +486,32 @@ impl EngineProfile {
             // 4.995 → 0 V) before comparing with its nominal stops `c_v_port_open_ini` 3.799 V / `c_v_port_close_ini`
             // 1.196 V (VERIFIED-S; the firmware adapts ±0.70 V), so open = 4.995 − 3.799, closed = 4.995 − 1.196.
             port_flap_sensor_v: [1.196, 3.799],
+        }
+    }
+
+    /// 1.8 TFSI EA888 Gen3 single-VVT (intake phaser only, fixed non-AVS exhaust cam, DI-only) + IHI IS12, as
+    /// characterised by the `8V0906264K__0003` (`SC8S50`) and `8V0906264F__0003` (`SC8H83`) calibrations:
+    /// `c_dpl` / `c_eng_vol` 1.8 l (`1.8l R4 TFSI`), DI injector `ip_ti_4_l` fit 13.98 cm³/s @ 10 MPa (`t0` 0.054 ms),
+    /// HPFP `c_mfp_max` 150.0 mg = 0.2013 cm³ @ 745 kg/m³, 4-lobe cam TDC `c_vcv_close_bas` 109.125 °CRK @0x808086E4
+    /// (`0x800F6040`), Type-2 VCV (`lc_swi_vcv_typ` = 1), throttle `THROTTLE_CDA_CJHA` (all VERIFIED-S).
+    pub fn ea888_18t_cjha_is12() -> Self {
+        let base = Self::ea888_18t_cjsa_is12();
+        let mut mech = base.mech.clone();
+        mech.exhaust.phaser_range_deg = 0.0;
+        mech.avs = None;
+        Self {
+            id: EnginePresetId::Ea888_18tCjhaIs12,
+            slug: "1.8t_cjha",
+            name: "1.8 TFSI EA888 Gen3 (CJHA/CJJG) + IHI IS12",
+            engine_code: "CJHA",
+            throttle_cda_cm2: &THROTTLE_CDA_CJHA,
+            injector_flow_cc_s: 13.98,
+            injector_dead_time_ms: 0.054,
+            hpfp_stroke_cc: 0.2013,
+            hpfp_tdc_deg: 109.125,
+            mpi_injector_mg_ms: 0.0,
+            mech,
+            ..base
         }
     }
 
@@ -550,11 +590,12 @@ impl EngineProfile {
             // residual 0.057 ms; `ip_ti_4_h` agrees at 14–21.5 MPa): q = 14.14 mg/ms = 18.98 cm³/s, t0 0.037 ms.
             injector_flow_cc_s: 18.98,
             injector_dead_time_ms: 0.037,
-            // `c_mfp_max` 232 mg @0x8080865E; efficiency `ip_fac_fuel_pump_eff_fup_n` 0.898 @0x8083C026 ×
-            // `_tfu_n` 0.902 (fuel ≥ 20 °C) @0x8083C0A6 × `_mff_sp_n` 0.996 @0x8083C066; loss `ip_mfp_ofs`; valve
-            // type 0 (`lc_swi_vcv_typ` @0x808086F3) with the closing delay `ip_t_dly_vb_add`; self-locking above
-            // `c_fup_min_lock_vcv` 25.0 bar @0x80808654.
+            // `c_mfp_max` 232 mg @0x8080865E; 4-lobe cam TDC `c_vcv_close_bas` 157.875 °CRK @0x808086E4; efficiency
+            // `ip_fac_fuel_pump_eff_fup_n` 0.898 @0x8083C026 × `_tfu_n` 0.902 (fuel ≥ 20 °C) @0x8083C0A6 ×
+            // `_mff_sp_n` 0.996 @0x8083C066; loss `ip_mfp_ofs`; valve type 0 (`lc_swi_vcv_typ` @0x808086F3) with the
+            // closing delay `ip_t_dly_vb_add`; self-locking above `c_fup_min_lock_vcv` 25.0 bar @0x80808654.
             hpfp_stroke_cc: 0.311,
+            hpfp_tdc_deg: 157.875,
             hpfp_efficiency: 0.807,
             hpfp_loss: &HPFP_LOSS_SC8S50_259J,
             hpfp_vcv_close_delay_ms: &VCV_CLOSE_DELAY_SC8S50_259J,
@@ -598,6 +639,7 @@ impl EngineProfile {
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.to_lowercase().as_str() {
             "1.8t" | "1.8t_is12" | "cjsa" | "is12" => Some(Self::ea888_18t_cjsa_is12()),
+            "1.8t_cjha" | "cjha" | "cjjg" => Some(Self::ea888_18t_cjha_is12()),
             "1.8t_is38_hybrid" => Some(Self::ea888_18t_is38_hybrid()),
             "cjsa_is38" => Some(Self::ea888_18t_cjsa_is38()),
             "2.0t_is20" | "is20" | "chhb" => Some(Self::ea888_20t_chhb_is20()),

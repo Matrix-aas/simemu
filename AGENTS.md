@@ -127,15 +127,15 @@ SIMEMU — эмулятор ЭБУ двигателя Continental SIMOS18.1 (Inf
 - **По умолчанию используется заводская (STOCK) прошивка из официального FRF-контейнера VAG**:
   - `FL_8V0906264H__0005.frf` / `8V0906264H__0005.bin` (`SC8O40`, 1.8 TSI EA888 Gen3 `CJSA`/`CJSB` — образ по умолчанию в CLI и Studio, калибровка `definitions/SC8O40.json`);
   - `FL_8V0906264J__0003.frf` / `8V0906264J__0003.bin` (`SC8O40`, 1.8 TSI `CJSA`/`CJSB`);
-  - `FL_8V0906264K__0003.frf` / `8V0906264K__0003.bin` (`SC8S50`, 2.0 TSI EA888 Gen3, калибровка `definitions/SC8S50.json`);
-  - `FL_8V0906264F__0003.frf` / `8V0906264F__0003.bin` (`SC8H83`, 2.0 TSI `CJHA`/`CJJG`).
+  - `FL_8V0906264K__0003.frf` / `8V0906264K__0003.bin` (`SC8S50`, 1.8 TFSI EA888 Gen3 `CJHA`/`CJJG`, `"1.8l R4 TFSI"`, `c_dpl = 1.80 л`, single-VVT впуск, DI-only, кулачок ТНВД `c_vcv_close_bas = 109.125 °ПКВ`, калибровка `definitions/SC8S50.json`; в том же семействе `SC8S50` стендовый `8V0906259J` — 2.0 TSI `CJXC`);
+  - `FL_8V0906264F__0003.frf` / `8V0906264F__0003.bin` (`SC8H83`, 1.8 TFSI EA888 Gen3 `CJHA`/`CJJG`, `"1.8l R4 TFSI"`, single-VVT впуск, DI-only, `c_vcv_close_bas = 109.125 °ПКВ`, калибровка `definitions/SC8H83.json`).
 - **Дефолтные BootROM (`rom/sboot.bin`, 112 КБ) и обезличенный `DFlash` (`rom/dflash.bin`, 256 КБ) в репозитории**:
   - HW `06K907425B`, MCU Infineon `SAK-TC1791` (TriCore 1.6; 4 МБ PFlash + DFlash; прошивка программирует `fCPU = 180 МГц` от кварца `20.000 МГц`, `stm_icu.rs`).
   - Штатный загрузчик `SBOOT` (`0x000000..0x01BFFF`, в т.ч. `UID` `0x80014200` и ROM-таблица `0x80014088`) лежит в `rom/sboot.bin`, а полностью обезличенный образ FEE/NVM банка `DF0` (`0xAF000000`) с лабораторными записями WFS5 (`LABEMU…`) — в `rom/dflash.bin` (подробно: `docs/FIRMWARE_AND_BOOT_GUIDE.ru.md`). Пользовательские `sboot.bin` и 256 КБ / 96 КБ дампы `DFlash` в `vault/firmwares/ecu/bench/` автоматически переопределяют файлы из `rom/`.
 
 ### 3.2 Заводские пресеты шасси и мехатроник DQ200_G2 (`0CW`)
 
-- Базовый пресет по умолчанию (`octavia_fl`): Skoda Octavia A7 FL, 1.8 TSI EA888 Gen3 `CJSA` (1798 см³), турбина IHI IS12, DSG7 DQ200 (`0CW`, сухие сцепления), передний привод. Также доступны заводские пресеты `a3_8v_quattro` (1.8 TFSI + DQ250 4WD), `golf7_gti` (2.0 TSI `CHHB` + IS20 + DQ250 FWD) и `golf7r` (2.0 TSI `CJXC` + IS38 + DQ250 4WD).
+- Базовый пресет по умолчанию (`octavia_fl`): Skoda Octavia A7 FL, 1.8 TSI EA888 Gen3 `CJSA` (1798 см³), турбина IHI IS12, DSG7 DQ200 (`0CW`, сухие сцепления), передний привод. Также доступны заводские пресеты `a3_8v_18t_fwd` (1.8 TFSI `CJHA` + IS12 + DQ250 FWD, под `8V0906264K` / `8V0906264F`), `a3_8v_quattro` (1.8 TFSI `CJSB` + DQ250 4WD), `golf7_gti` (2.0 TSI `CHHB` + IS20 + DQ250 FWD) и `golf7r` (2.0 TSI `CJXC` + IS38 + DQ250 4WD).
 - Мехатроник: Continental/Temic `GSG DQ200G2_MJ743` (J743), напр. SW `0CW300043H_0002`
   (`0CW300043H_1602_ODEK`, `EV_TCMDQ200021`, `DQ200G2_CBoot_V0006`, ASW `_460_018DQ200G2`), MCU Infineon
   SAK-TC1784 (TriCore 1.3.1).

@@ -68,7 +68,7 @@ impl Operator {
         let psi = (2.0 * frac - 1.0).clamp(-1.0, 1.0).acos() * 90.0 / PI;
         // Current on ahead of the wanted closing by the valve's pull-in delay (as the ECU does).
         let delay_deg = sensors::interp(p.battery_v, prof.hpfp_vcv_close_delay_ms) * 1e-3 * e.omega_rad_s.abs().to_degrees();
-        let close = psi + engine::HPFP_TDC_DEG - 90.0 + e.vt.cam_shift_deg(prof, 1) - delay_deg;
+        let close = psi + prof.hpfp_tdc_deg - 90.0 + e.vt.cam_shift_deg(prof, 1) - delay_deg;
         // Boost: P on the boost pressure → wanted wastegate flow fraction, then a position servo on the electric
         // actuator's H-bridge (+ = towards the seat).
         let open_sp = (0.5 + 0.025 * (e.p_boost_pa / 1e3 - self.put_target_kpa)).clamp(0.0, 1.0);

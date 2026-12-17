@@ -33,7 +33,7 @@ const EMBEDDED_DEFAULT_DFLASH: &[u8; 0x04_0000] = include_bytes!("../../../rom/d
 /// when no pre-unpacked `.bin` is present on disk).
 pub const DEFAULT_ECU_FLASH: &str = "8V0906264H__0005.bin";
 
-/// Factory stock 2.0 TSI SIMOS18.1 Flash image (`SC8S50`, automatically falls back to `FL_8V0906264K__0003.frf`).
+/// Factory stock 1.8 TFSI (`CJHA`/`CJJG`) SIMOS18.1 Flash image (`SC8S50`, automatically falls back to `FL_8V0906264K__0003.frf`).
 pub const STOCK_264K_FLASH: &str = "8V0906264K__0003.bin";
 
 /// Logical default SIMOS18.1 DFlash / EEPROM role (`256 KB` or `96 KB` DF0; auto-discovered in `vault/firmwares/ecu/bench/`).

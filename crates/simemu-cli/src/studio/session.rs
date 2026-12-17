@@ -46,13 +46,16 @@ const DQ200_EEPROM: &str = paths::DEFAULT_DQ200_EEPROM;
 #[cfg(test)]
 pub(crate) const DQ250_012F: &str = paths::DQ250_012F_ID;
 
-/// Stock ECU software the studio loads for a bench engine: FRF-built factory images only (AGENTS.md §3.3).
-/// CJSA/CJSB → SC8O40 264H. No FRF exists for CJX/CHHB: the 2.0 SC8S50 264K (CJHA/CJJG) is the nearest stock
-/// software; the build panel shows the mismatch.
+/// Stock ECU software the studio loads for a bench engine: FRF-built factory images only (AGENTS.md §3.1).
+/// CJSA/CJSB → SC8O40 264H; CJHA/CJJG → SC8S50 264K (its native 1.8 TFSI single-VVT calibration). No FRF exists
+/// in `vault/` for 2.0 CJXC/CHHB: SC8S50 264K is loaded as the nearest SC8S50 stock FRF and the build panel
+/// reports the displacement, injector, turbo, and HPFP cam-phase mismatches.
 pub fn stock_ecu_image(engine: simemu_physics::bench_config::LongBlock) -> &'static str {
     match engine {
         simemu_physics::bench_config::LongBlock::Cjsa => "8V0906264H__0005.bin",
-        _ => "8V0906264K__0003.bin",
+        simemu_physics::bench_config::LongBlock::Cjha
+        | simemu_physics::bench_config::LongBlock::Cjxc
+        | simemu_physics::bench_config::LongBlock::Chhb => "8V0906264K__0003.bin",
     }
 }
 
@@ -705,9 +708,12 @@ pub struct StudioSession {
     /// during `EngineDyno` / `AcDyno` runs when `self.tcu.is_none()` (e.g. `DQ381` / `DQ250 02E` builds without a gearbox
     /// TCU dump), so an AT/DCT-coded SIMOS18.1 ECU does not enter `U0101` (`COM_TCU_TOUT`) → `LV_N_MAX_SUB` (`IP_N_MAX_SUB`
     /// 5152 rpm substitute speed limit, FR p.8229). Uncoupled from the plant and diagnostic `0x7E1`.
-    cell_tcu: Option<TcuBoard>,
-    cell_cluster_tcu: Option<Wfs5ImmoPartner>,
-    cell_tcu_unavailable: bool,
+    pub(crate) cell_tcu: Option<TcuBoard>,
+    pub(crate) cell_cluster_tcu: Option<Wfs5ImmoPartner>,
+    pub(crate) cell_tcu_unavailable: bool,
+    /// Lock-step co-simulation window inside each 10 ms slice (default [`EXCHANGE_S`] = 1.0 ms).
+    pub(crate) exchange_s: f64,
+    pub(crate) slice_count: u64,
 }
 
 /// Non-volatile memory of the TCU (the DQ250's SPI EEPROM; no factory dump exists): what the firmware wrote
@@ -1014,6 +1020,8 @@ impl StudioSession {
             cell_tcu: None,
             cell_cluster_tcu: None,
             cell_tcu_unavailable: false,
+            exchange_s: EXCHANGE_S,
+            slice_count: 0,
         };
         s.ecu_dflash_saved = s.board.hw().dflash.to_vec();
         s.checksums = verify_checksums(&s.current_flash).ok();
@@ -1653,8 +1661,11 @@ impl StudioSession {
         }
         let wall = Instant::now();
         let cpu0 = rt::thread_cpu_s();
+        let ex = self.exchange_s.clamp(1e-5, SLICE_S);
         let n = (dt / SLICE_S).round().max(1.0) as usize;
-        let windows = (SLICE_S / EXCHANGE_S).round() as usize;
+        let windows = (SLICE_S / ex).round().max(1.0) as usize;
+        let ex = SLICE_S / windows as f64;
+        self.plant.engine.hpfp_trace_actuator_delay_s = ex;
         let mut perf = CosimPerf::default();
         // The TCU (or the test-cell donor mechatronic on a standalone engine dyno) belongs to its worker for the
         // duration of the step when awake; frames for it travel with the window command.
@@ -1682,6 +1693,8 @@ impl StudioSession {
         };
         let mut to_tcu: Vec<CanFrame> = Vec::new();
         'slices: for _ in 0..n {
+            self.slice_count += 1;
+            self.plant.engine.hpfp_trace_slice_idx = self.slice_count;
             let g0 = Instant::now();
             self.workstation_tick();
             self.update_dyno(SLICE_S);
@@ -1694,7 +1707,7 @@ impl StudioSession {
                 let w0 = Instant::now();
                 let tel = self.plant.telemetry();
                 if has_tcu {
-                    let until_s = self.plant.sim_time_s + EXCHANGE_S + tcu_off;
+                    let until_s = self.plant.sim_time_s + ex + tcu_off;
                     let (w_tel, w_driver, coils) = if using_cell_tcu {
                         // Standalone DQ200_G2 J743 mechatronic sitting in the test-cell rack at rest in P (nominal
                         // charged accumulator 50 bar, 40 °C oil, clutches/forks at 0 — UNVERIFIED bench terminations).
@@ -1732,17 +1745,17 @@ impl StudioSession {
                     io::feed_lambda_sensors(&mut self.board, &self.plant.exhaust_sensors);
                 }
                 let p0 = Instant::now();
-                self.plant.step(EXCHANGE_S, &self.actuators);
+                self.plant.step(ex, &self.actuators);
                 let p1 = Instant::now();
                 self.audio.feed(&mut self.plant, &self.actuators);
                 let ecu_err = if ecu_active {
-                    io::feed_crank_cam(&mut self.board, &mut self.ecu_link, &self.plant, EXCHANGE_S);
+                    io::feed_crank_cam(&mut self.board, &mut self.ecu_link, &self.plant, ex);
                     crate::studio::io_air::feed_knock(&mut self.board, &self.ecu_link, &mut self.plant);
                     io::feed_start_request(&mut self.board, &mut self.ecu_link, &self.plant);
                     let dt = self.ecu_link.board_time(self.plant.sim_time_s) - self.board.board_time_s();
                     let err = if dt > 0.0 { self.board.run_for(dt).err() } else { None };
                     self.board.sync_engine_io();
-                    self.actuators.ecu = io::decode_ecu_outputs(&self.board, &self.ecu_link);
+                    self.actuators.ecu = io::decode_ecu_outputs_with_delay(&self.board, &self.ecu_link, ex);
                     self.harness.apply(&mut self.actuators.ecu);
                     if !self.plant.driver.ignition_on && !self.board.power_stage_outputs().relays.iter().any(|&r| r) {
                         // Main relay opened at the end of Nachlauf: latch live PIC EOT before KL87 power is cut.
@@ -1753,7 +1766,7 @@ impl StudioSession {
                     err
                 } else {
                     if !self.warm_standby {
-                        self.eot_clock_s += EXCHANGE_S;
+                        self.eot_clock_s += ex;
                         self.sync_board_eot();
                     }
                     self.ecu_link.t_off = Some(self.board.board_time_s() - self.plant.sim_time_s);

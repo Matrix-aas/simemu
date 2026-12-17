@@ -38,7 +38,7 @@ impl Op {
         let mut a = PlantActuators::default();
         a.ecu.main_relay = Some(true);
         a.ecu.lpfp_duty = Some(0.8);
-        a.ecu.hpfp_close_deg = Some(psi + engine::HPFP_TDC_DEG - 90.0 + e.vt.cam_shift_deg(prof, 1) - delay);
+        a.ecu.hpfp_close_deg = Some(psi + prof.hpfp_tdc_deg - 90.0 + e.vt.cam_shift_deg(prof, 1) - delay);
         a.ecu.etc_duty = Some(duty);
         // `wg_close` −1 (open) .. +1 (shut) = wanted flap flow fraction 0.5·(1 − wg_close), held by the bench servo.
         let wg_sp = 0.5 * (1.0 - self.wg_close);

@@ -354,9 +354,10 @@ const ETC_DIR_PIN: (usize, u32) = (14, 4);
 /// HPFP quantity-control valve N276 (normally open): angle-output channel 9 = G1.GTC26 (channel table
 /// 0x800418CC, 17 sub-events = the VCV peak/hold profile, FR p.11983 "Fuel pressure actuator control").
 /// The cell idles high (0x5800, polarity byte 1) like the coil outputs, so the current feed is the low
-/// phase; its start is the closing command. VERIFIED-T at 1000 rpm motored: current on 55 °CRK after
-/// each pump TDC (k·180 °CRK, `c_ang_ref_vcv` = 0) = 35 ° before plunger BDC, off 19 ° before TDC — the
-/// maximum-delivery start phase (LV_MFP_START_REQ) closes the valve before BDC.
+/// phase; its start is the closing command, gated by ATIC140#1 bridged stages 24/25 (`NDIS1 && !LS_DIS0`).
+/// Plunger TDC reference in ASW (`ANG_REF_VCV` at `0x800F6040` in SC8S50, `0x80178EBA` in SC8O40) is
+/// `PSN_CAM_EX + c_vcv_close_bas + c_ofs_cam_ref_vcv` (`109.125°` on CJHA 264K/264F, `154.5°` on CJSA 264H/J,
+/// `157.875°` on CJXC 259J); `c_ang_ref_vcv = 0` is unreferenced dead calibration data (VERIFIED-S).
 const HPFP_VCV_CELL: (u8, u8) = (1, 26);
 /// MPI (port) injectors of cylinders 1..4: G1.GTC00/03/02/01, active low (separate agent: injection
 /// driver reaches RUN, cells idle high like the DI timing inputs). The low-side stage behind them and its enable are
@@ -379,10 +380,10 @@ const SPARK_HOLD_S: f64 = 1.0;
 pub const ACTUATOR_DELAY_S: f64 = crate::studio::session::EXCHANGE_S;
 
 /// Active phases (`active` level) of a GTC timing output as plant-time drives: the board's edge times shifted by
-/// [`ACTUATOR_DELAY_S`], the complete phases and the one in progress (end ∞ until it is seen), ≤ 3, oldest first.
-fn gtc_drives(board: &Simos18Board, link: &EcuSensorLink, (kernel, cell): (u8, u8), active: bool, now: f64) -> [Option<Drive>; 3] {
-    let to_plant = |t_ns: u64| t_ns as f64 / 1e9 - link.t_off.unwrap_or(0.0) + ACTUATOR_DELAY_S;
-    drives_of(board.engine_io().gtc_events(kernel, cell).iter().map(|e| (e.t_ns, e.level)), active, to_plant, now)
+/// `actuator_delay_s`, the complete phases and the one in progress (end ∞ until it is seen), ≤ 3, oldest first.
+fn gtc_drives(board: &Simos18Board, link: &EcuSensorLink, (kernel, cell): (u8, u8), active: bool, now: f64, actuator_delay_s: f64) -> [Option<Drive>; 3] {
+    let to_plant = |t_ns: u64| t_ns as f64 / 1e9 - link.t_off.unwrap_or(0.0) + actuator_delay_s;
+    drives_of_with_delay(board.engine_io().gtc_events(kernel, cell).iter().map(|e| (e.t_ns, e.level)), active, to_plant, now, actuator_delay_s)
 }
 
 /// Phases of `active` level from an output's transitions (board ns, level), oldest first: a phase runs from the first event
@@ -404,11 +405,11 @@ fn phases(events: impl Iterator<Item = (u64, bool)>, active: bool, to_plant: imp
     v
 }
 
-/// The last 3 phases that end after `now − ACTUATOR_DELAY_S` (a phase that ended within the last window may still be ahead
+/// The last 3 phases that end after `now − actuator_delay_s` (a phase that ended within the last window may still be ahead
 /// of the plant; one the plant has already passed is ignored by it).
-fn recent(v: &[Drive], now: f64) -> [Option<Drive>; 3] {
+fn recent_with_delay(v: &[Drive], now: f64, actuator_delay_s: f64) -> [Option<Drive>; 3] {
     let mut out = [None; 3];
-    let min_off = now - ACTUATOR_DELAY_S;
+    let min_off = now - actuator_delay_s;
     let mut n = 0usize;
     for d in v.iter().rev().filter(|d| d.off_s > min_off).take(3) {
         out[n] = Some(*d);
@@ -418,9 +419,19 @@ fn recent(v: &[Drive], now: f64) -> [Option<Drive>; 3] {
     out
 }
 
+#[cfg(test)]
+fn recent(v: &[Drive], now: f64) -> [Option<Drive>; 3] {
+    recent_with_delay(v, now, ACTUATOR_DELAY_S)
+}
+
 /// [`phases`] → [`recent`].
+#[cfg(test)]
 fn drives_of(events: impl Iterator<Item = (u64, bool)>, active: bool, to_plant: impl Fn(u64) -> f64, now: f64) -> [Option<Drive>; 3] {
     recent(&phases(events, active, to_plant), now)
+}
+
+fn drives_of_with_delay(events: impl Iterator<Item = (u64, bool)>, active: bool, to_plant: impl Fn(u64) -> f64, now: f64, actuator_delay_s: f64) -> [Option<Drive>; 3] {
+    recent_with_delay(&phases(events, active, to_plant), now, actuator_delay_s)
 }
 
 /// Coil dwell phases of a cylinder as plant-time drives, without the window delay: the discharge (spark) is the end of the
@@ -428,11 +439,11 @@ fn drives_of(events: impl Iterator<Item = (u64, bool)>, active: bool, to_plant: 
 /// dwell in progress ends after the coil's previous dwell length (the firmware's dwell time follows the supply voltage, so
 /// consecutive dwells of a coil are equal at steady supply) unless that time has already passed — then the real end is
 /// awaited. The plant fires each dwell once ([`simemu_physics::TimedOutputs::coil`]).
-fn coil_drives(board: &Simos18Board, link: &EcuSensorLink, cell: u8, now: f64) -> [Option<Drive>; 3] {
+fn coil_drives(board: &Simos18Board, link: &EcuSensorLink, cell: u8, now: f64, actuator_delay_s: f64) -> [Option<Drive>; 3] {
     let to_plant = |t_ns: u64| t_ns as f64 / 1e9 - link.t_off.unwrap_or(0.0);
     let mut v = phases(board.engine_io().gtc_events(0, cell).iter().map(|e| (e.t_ns, e.level)), IGNITION_ACTIVE_LEVEL, to_plant);
     predict_dwell_end(&mut v, now);
-    recent(&v, now)
+    recent_with_delay(&v, now, actuator_delay_s)
 }
 
 /// A dwell in progress (last phase open) ends after the previous dwell's length, unless that is already past.
@@ -445,21 +456,23 @@ fn predict_dwell_end(v: &mut [Drive], now: f64) {
     }
 }
 
-/// Timing outputs as drives for the plant (event-accurate, [`ACTUATOR_DELAY_S`]), gated by the power stages as the
+/// Timing outputs as drives for the plant (event-accurate, `actuator_delay_s`), gated by the power stages as the
 /// per-cycle summary of [`decode_ecu_outputs`].
-fn decode_timed(board: &Simos18Board, link: &EcuSensorLink, injectors_enabled: bool, stages_enabled: bool) -> TimedOutputs {
+fn decode_timed(board: &Simos18Board, link: &EcuSensorLink, injectors_enabled: bool, stages_enabled: bool, actuator_delay_s: f64) -> TimedOutputs {
     let now = board.board_time_s() - link.t_off.unwrap_or(0.0);
     let mut t = TimedOutputs::default();
     for c in 0..4 {
         if injectors_enabled {
-            t.di[c] = gtc_drives(board, link, (0, INJECTOR_GTC_BY_CYL[c]), INJECTOR_ACTIVE_LEVEL, now);
+            t.di[c] = gtc_drives(board, link, (0, INJECTOR_GTC_BY_CYL[c]), INJECTOR_ACTIVE_LEVEL, now, actuator_delay_s);
         }
         if stages_enabled {
-            t.mpi[c] = gtc_drives(board, link, (1, MPI_GTC_BY_CYL[c]), false, now);
-            t.coil[c] = coil_drives(board, link, IGNITION_GTC_BY_CYL[c], now);
+            t.mpi[c] = gtc_drives(board, link, (1, MPI_GTC_BY_CYL[c]), false, now, actuator_delay_s);
+            t.coil[c] = coil_drives(board, link, IGNITION_GTC_BY_CYL[c], now, actuator_delay_s);
         }
     }
-    t.hpfp = gtc_drives(board, link, HPFP_VCV_CELL, false, now);
+    if stages_enabled {
+        t.hpfp = gtc_drives(board, link, HPFP_VCV_CELL, false, now, actuator_delay_s);
+    }
     t
 }
 
@@ -494,6 +507,10 @@ fn injection_pulses(pulses: &[Pulse], firing_deg: f64, now_s: f64, now_deg: f64)
 /// * everything else behind the power stages (pumps, valves, H-bridges, injector driver enable)
 ///   stays `None` until the power-stage driver models provide the stage states (see module docs).
 pub fn decode_ecu_outputs(board: &Simos18Board, link: &EcuSensorLink) -> EcuOutputs {
+    decode_ecu_outputs_with_delay(board, link, ACTUATOR_DELAY_S)
+}
+
+pub fn decode_ecu_outputs_with_delay(board: &Simos18Board, link: &EcuSensorLink, actuator_delay_s: f64) -> EcuOutputs {
     let eio = board.engine_io();
     let t_s = board.board_time_s();
     let crank_deg = eio.latest_crank_deg();
@@ -510,14 +527,17 @@ pub fn decode_ecu_outputs(board: &Simos18Board, link: &EcuSensorLink) -> EcuOutp
         lambda_heater_duty: LSH_PWM_CELLS.map(|c| stages_enabled.then(|| 1.0 - ltc_duty(board, c))),
         ..Default::default()
     };
-    // N276 current feed (latest low phase of the VCV cell: on and off angle), while it is still being repeated.
-    if let Some(p) = eio
-        .last_gtc_pulse(HPFP_VCV_CELL.0, HPFP_VCV_CELL.1, false)
-        .filter(|p| t_s - p.end_s < SPARK_HOLD_S && crank_deg - p.end_deg < SPARK_HOLD_DEG)
-    {
-        let on = p.start_deg.rem_euclid(720.0);
-        o.hpfp_close_deg = Some(on);
-        o.hpfp_off_deg = Some(on + (p.end_deg - p.start_deg));
+    // N276 current feed (latest low phase of the VCV cell: on and off angle), while ATIC140#1 bridged stages
+    // 24/25 are enabled (`NDIS1 && !LS_DIS0`) and the pulse is still being repeated.
+    if stages_enabled {
+        if let Some(p) = eio
+            .last_gtc_pulse(HPFP_VCV_CELL.0, HPFP_VCV_CELL.1, false)
+            .filter(|p| t_s - p.end_s < SPARK_HOLD_S && crank_deg - p.end_deg < SPARK_HOLD_DEG)
+        {
+            let on = p.start_deg.rem_euclid(720.0);
+            o.hpfp_close_deg = Some(on);
+            o.hpfp_off_deg = Some(on + (p.end_deg - p.start_deg));
+        }
     }
     for (c, &cell) in MPI_GTC_BY_CYL.iter().enumerate().filter(|_| stages_enabled) {
         o.port_injection[c] = injection_pulses(&eio.gtc_pulses(1, cell, false), FIRING_OFFSET_DEG[c], t_s, crank_deg);
@@ -536,7 +556,7 @@ pub fn decode_ecu_outputs(board: &Simos18Board, link: &EcuSensorLink) -> EcuOutp
         let btdc = (FIRING_OFFSET_DEG[c] - p.end_deg).rem_euclid(720.0);
         o.ignition[c] = Some(CoilCmd { dwell_ms: p.width_ms(), spark_btdc_deg: if btdc > 360.0 { btdc - 720.0 } else { btdc } });
     }
-    o.timed = Some(decode_timed(board, link, ps.injectors_enabled, stages_enabled));
+    o.timed = Some(decode_timed(board, link, ps.injectors_enabled, stages_enabled, actuator_delay_s));
     crate::studio::io_air::decode(board, &ps, &mut o);
     o
 }
@@ -665,6 +685,42 @@ mod tests {
         let mut v = phases(coil.into_iter(), false, |t| t as f64 / 1e9);
         predict_dwell_end(&mut v, 33e-3);
         assert!(v.last().is_some_and(|d| d.off_s.is_infinite()), "longer than the previous dwell: wait for the real end");
+    }
+
+    /// Co-simulation slice-boundary transport & ATIC140#1 power-stage gating for N276:
+    /// 1) A pulse straddling arbitrary exchange windows (`1.0 ms`, `0.5 ms`, `0.1 ms`) preserves its exact
+    ///    width (`off_s - on_s`) and causal timestamp (`t_ecu + exchange_s`) across slice boundaries.
+    /// 2) When ATIC140#1 low-side stages are disabled (`!NDIS1 || LS_DIS0`), `decode_ecu_outputs` suppresses
+    ///    N276 (`timed.hpfp == [None; 3]`, `hpfp_close_deg == None`).
+    #[test]
+    fn n276_slice_boundary_transport_and_stage_enable_gating() {
+        use super::*;
+        let us = |x: u64| x * 1_000;
+        // N276 pulse on board timeline: 2_350 us .. 3_140 us (width = 790 us = 0.790 ms)
+        let all_ev = [(0, true), (us(2_350), false), (us(3_140), true)];
+        for &ex_s in &[1.0e-3_f64, 0.5e-3, 0.1e-3] {
+            let ex_ns = (ex_s * 1e9).round() as u64;
+            let to_plant = |t_ns: u64| t_ns as f64 / 1e9 + ex_s;
+            // Mid-pulse slice end at 2_500 us: pulse is open (off_s = ∞), on_s = 2.35 ms + ex_s
+            let mid_ev = all_ev.iter().copied().filter(|&(t, _)| t <= us(2_500));
+            let d_mid = drives_of_with_delay(mid_ev, false, to_plant, 2.5e-3, ex_s);
+            assert_eq!(d_mid[0].map(|d| ((d.on_s - ex_s) * 1e6).round()), Some(2_350.0));
+            assert!(d_mid[0].is_some_and(|d| d.off_s.is_infinite()), "open across slice boundary at ex={ex_s}");
+            // Post-pulse slice end right after 3_140 us: complete pulse kept with exact 790 us width
+            let end_ns = ((us(3_140) / ex_ns) + 1) * ex_ns;
+            let end_ev = all_ev.iter().copied().filter(|&(t, _)| t <= end_ns);
+            let d_end = drives_of_with_delay(end_ev, false, to_plant, end_ns as f64 / 1e9, ex_s);
+            let completed = d_end[0].expect("completed drive present for plant");
+            assert!(((completed.off_s - completed.on_s) * 1e6 - 790.0).abs() < 1e-6, "exact width preserved at ex={ex_s}");
+        }
+        // Fresh board before MU enables NDIS1: ATIC140 stages are disabled -> N276 outputs must be None.
+        let flash = vec![0xFFu8; 4 * 1024 * 1024];
+        let nvm = vec![0xFFu8; 256 * 1024];
+        let board = Simos18Board::new(&flash, &nvm).unwrap();
+        assert!(!board.power_stage_outputs().lines.ndis1);
+        let out = decode_ecu_outputs(&board, &EcuSensorLink::default());
+        assert!(out.hpfp_close_deg.is_none() && out.hpfp_off_deg.is_none());
+        assert!(out.timed.unwrap().hpfp.iter().all(Option::is_none));
     }
 
     /// One wheel: the plant's sensor wheels (edges fed to the ECU) equal the board-side geometry, which is

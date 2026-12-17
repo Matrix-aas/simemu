@@ -7,6 +7,8 @@ pub mod drive_run;
 pub mod dq250_prep;
 pub mod dyno_run;
 pub mod engine_run;
+#[cfg(test)]
+mod hpfp_tests;
 pub use crate::{immo_keys, immo_lab};
 pub mod io;
 pub mod io_air;
