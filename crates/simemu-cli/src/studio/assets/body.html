@@ -175,6 +175,7 @@
       <div id="ed-sel" class="note mono"></div>
       <div id="ed-table" class="scroll" style="max-height:calc(100vh - 360px)"><table id="matrix" class="matrix"></table></div>
       <div id="ed-3d" hidden><canvas id="ed-canvas" class="tall interactive"></canvas><div class="row"><label><input id="ed-3dstock" type="checkbox" checked> <span data-i18n="show_stock_wire"></span></label><span class="note" data-i18n="ed_3d_help"></span></div></div>
+      <div id="ed-trace-bar" class="row" hidden><label data-i18n="tr_x"></label><select id="ed-tr-x"></select><label id="ed-tr-yl" data-i18n="tr_y"></label><select id="ed-tr-y"></select><button id="ed-tr-go" data-go="ram" data-i18n="v_ram"></button></div>
       <div id="ed-trace" class="note"></div>
       <div class="note" data-i18n="map_note"></div>
     </div></div>
@@ -279,6 +280,82 @@
   <div class="panel w8" id="p-snd-spec"><h3 data-i18n="p_snd_spec"></h3><div class="body"><canvas id="snd-spec" style="width:100%;height:320px;display:block"></canvas></div></div>
   <div class="panel w8" id="p-snd-mix"><h3 data-i18n="p_snd_mix"></h3><div class="body" id="snd-mix"></div></div>
   <div class="panel w4" id="p-snd-harn"><h3 data-i18n="p_snd_harn"></h3><div class="body" id="snd-harn"></div></div>
+</section>
+
+<!-- ===== r RAM watch ===== -->
+<section class="view" data-view="ram">
+  <div class="panel w12" id="p-ram-list"><h3><span data-i18n="p_ram_list"></span><span id="rw-sub" class="sub"></span></h3><div class="body">
+    <div class="row">
+      <button id="rw-preset" class="primary" data-i18n="rw_preset" data-tip="tip_rw_preset"></button>
+      <button id="rw-rec-all" data-i18n="rw_rec_all"></button>
+      <button id="rw-export" data-i18n="rw_export"></button>
+      <label class="chip click"><span data-i18n="rw_import"></span><input id="rw-import-file" type="file" accept=".json,.csv,.tsv,.txt,application/json,text/csv,text/plain" style="display:none"></label>
+      <span class="sp"></span>
+      <button id="rw-clear" class="danger" data-i18n="rw_clear"></button>
+    </div>
+    <div class="hint" data-i18n="rw_hint"></div>
+    <div class="scroll"><table id="rw-table"></table></div>
+    <div class="note mono" data-i18n="rw_api_note"></div>
+  </div></div>
+
+  <div class="panel w6" id="p-ram-edit"><h3 data-i18n="p_ram_edit"></h3><div class="body">
+    <div class="row">
+      <label data-i18n="rw_name"></label><input id="rw-name" type="text" placeholder="N_SAE" style="width:150px">
+      <label data-i18n="rw_target"></label><select id="rw-target"><option value="ecu">ECU (TC1791)</option><option value="tcu">TCU (DQ200/250)</option></select>
+      <label data-i18n="rw_addr"></label><input id="rw-addr" type="text" class="mono" placeholder="0xD001249E" style="width:120px">
+    </div>
+    <div class="row">
+      <label data-i18n="rw_type"></label><select id="rw-type"><option value="u8">u8</option><option value="i8">i8</option><option value="u16" selected>u16</option><option value="i16">i16</option><option value="u32">u32</option><option value="i32">i32</option><option value="f32">f32</option></select>
+      <label><input id="rw-be" type="checkbox"> <span data-i18n="rw_be"></span></label>
+      <label data-i18n="rw_mask"></label><input id="rw-mask" type="text" class="mono" placeholder="0x0010" style="width:90px">
+    </div>
+    <div class="row">
+      <label data-i18n="rw_scale"></label><input id="rw-scale" type="number" step="any" value="1" style="width:100px">
+      <label data-i18n="rw_offset"></label><input id="rw-offset" type="number" step="any" value="0" style="width:90px">
+      <label data-i18n="rw_unit"></label><input id="rw-unit" type="text" placeholder="rpm" style="width:72px">
+      <label data-i18n="rw_dec"></label><input id="rw-dec" type="number" min="0" max="9" step="1" style="width:54px">
+    </div>
+    <div class="row"><label><input id="rw-use-rat" type="checkbox"> <span data-i18n="rw_rat_toggle"></span></label></div>
+    <div id="rw-rat-row" class="row" hidden>
+      <label>a</label><input id="rw-fa" type="number" step="any" value="1" style="width:72px">
+      <label>b</label><input id="rw-fb" type="number" step="any" value="0" style="width:72px">
+      <label>c</label><input id="rw-fc" type="number" step="any" value="1" style="width:72px">
+      <label>d</label><input id="rw-fd" type="number" step="any" value="0" style="width:72px">
+    </div>
+    <div class="row">
+      <label data-i18n="rw_desc"></label><input id="rw-desc" type="text" style="flex:1;min-width:180px">
+    </div>
+    <div class="row">
+      <button id="rw-save" class="primary" data-i18n="rw_save"></button>
+      <button id="rw-reset" data-i18n="rw_reset_form"></button>
+    </div>
+  </div></div>
+
+  <div class="panel w6" id="p-ram-a2l"><h3><span data-i18n="p_ram_a2l"></span><span id="rw-a2l-sub" class="sub"></span></h3><div class="body">
+    <div class="row">
+      <label class="chip click"><span data-i18n="rw_a2l_pick"></span><input id="rw-a2l-file" type="file" accept=".a2l,.A2L,text/plain" style="display:none"></label>
+      <select id="rw-a2l-target"><option value="ecu">ECU</option><option value="tcu">TCU</option></select>
+      <input id="rw-a2l-q" type="search" style="flex:1;min-width:160px" data-i18n-ph="rw_a2l_ph">
+      <span id="rw-a2l-stat" class="mono muted"></span>
+    </div>
+    <div class="note" data-i18n="rw_a2l_hint"></div>
+    <div class="scroll" style="max-height:300px;margin-top:6px"><table id="rw-a2l-table"></table></div>
+  </div></div>
+
+  <div class="panel w12" id="p-ram-peek"><h3 data-i18n="p_ram_peek"></h3><div class="body">
+    <div class="row">
+      <select id="rw-pk-target"><option value="ecu">ECU (TC1791)</option><option value="tcu">TCU (DQ200/250)</option></select>
+      <label data-i18n="rw_addr"></label><input id="rw-pk-addr" type="text" class="mono" value="0xD001249E" style="width:120px">
+      <select id="rw-pk-len"><option value="16">16 B</option><option value="32">32 B</option><option value="64" selected>64 B</option><option value="128">128 B</option><option value="256">256 B</option></select>
+      <button id="rw-pk-go" class="primary" data-i18n="rw_peek_go"></button>
+      <label><input id="rw-pk-auto" type="checkbox"> <span data-i18n="rw_peek_auto"></span></label>
+      <span class="sp"></span>
+      <button id="rw-pk-watch" data-i18n="rw_peek_watch"></button>
+    </div>
+    <div class="note" data-i18n="rw_peek_hint"></div>
+    <div id="rw-pk-dump" class="hex-dump mono"></div>
+    <div id="rw-pk-dec" class="kv" style="margin-top:6px"></div>
+  </div></div>
 </section>
 </main>
 

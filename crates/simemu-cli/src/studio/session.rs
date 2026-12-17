@@ -80,6 +80,8 @@ struct TcuWindow {
     coils: Option<(Vec<f64>, f64)>,
     rx: Vec<CanFrame>,
     until_s: f64,
+    /// Optional host-side read-only RAM probes `(addr, byte_len)` sampled at slice boundary (empty when unused).
+    ram_probes: Vec<(u32, usize)>,
 }
 
 /// TCU worker result of a window.
@@ -90,6 +92,7 @@ struct TcuDone {
     /// Wall time running the window / waiting for it.
     busy_s: f64,
     idle_s: f64,
+    ram_samples: Vec<Result<[u8; 4], String>>,
 }
 
 /// Spin before parking at a lock-step barrier: a window takes ~1 ms of wall time, so the partner
@@ -239,8 +242,24 @@ fn tcu_worker_loop(cmd: rt::Consumer<TcuMsg>, done: rt::Producer<TcuReply>) {
                     };
                     let tx = t.take_can_tx();
                     let out = t.decode();
+                    let ram_samples = if w.ram_probes.is_empty() {
+                        Vec::new()
+                    } else {
+                        let cpu = t.cpu();
+                        w.ram_probes
+                            .iter()
+                            .map(|&(addr, len)| {
+                                cpu.read_mem(addr, len).map(|b| {
+                                    let mut arr = [0u8; 4];
+                                    let n = b.len().min(4);
+                                    arr[..n].copy_from_slice(&b[..n]);
+                                    arr
+                                })
+                            })
+                            .collect()
+                    };
                     let (busy_s, idle_s) = (b0.elapsed().as_secs_f64(), (b0 - i0).as_secs_f64());
-                    TcuDone { tx, out, err, busy_s, idle_s }
+                    TcuDone { tx, out, err, busy_s, idle_s, ram_samples }
                 } else {
                     TcuDone {
                         tx: Vec::new(),
@@ -248,6 +267,7 @@ fn tcu_worker_loop(cmd: rt::Consumer<TcuMsg>, done: rt::Producer<TcuReply>) {
                         err: Some("TCU worker missing board".into()),
                         busy_s: 0.0,
                         idle_s: 0.0,
+                        ram_samples: Vec::new(),
                     }
                 };
                 let _ = done.push(TcuReply::Window(reply));
@@ -526,6 +546,8 @@ pub struct StudioState<'a> {
     pub tcu_notes: &'a [String],
     /// Pre-flash check ([`crate::studio::tune_check`]): progress, verdict of the last report.
     pub tune_check: crate::studio::tune_check::CheckView,
+    /// Host-side Zero-Patch watched RAM variables (`ram.<name>`, empty when none configured).
+    pub ram: &'a std::collections::BTreeMap<String, f64>,
 }
 
 /// TCU signals from its last frames on the bus (opendbc `vw_mqb.dbc`, see `drive_run`); `None` = frame not seen.
@@ -1669,6 +1691,13 @@ impl StudioSession {
         let mut perf = CosimPerf::default();
         // The TCU (or the test-cell donor mechatronic on a standalone engine dyno) belongs to its worker for the
         // duration of the step when awake; frames for it travel with the window command.
+        let tcu_ram_probes = if !using_cell_tcu && self.ws.ram.has_tcu_items() {
+            // Capture pre-step TCU RAM so slice 0's `workstation_tick` sees the exact start-of-slice state.
+            self.ws.ram.sample_tcu(self.tcu.as_ref().map(TcuBoard::cpu));
+            self.ws.ram.tcu_probe_specs()
+        } else {
+            Vec::new()
+        };
         let which_slot = if using_cell_tcu { TcuSlot::CellDonor } else { TcuSlot::Primary };
         let tcu_slot = if using_cell_tcu { &mut self.cell_tcu } else { &mut self.tcu };
         let tcu_off = tcu_slot.as_ref().map_or(0.0, |t| t.cpu().hw().sim_time_s - self.plant.sim_time_s);
@@ -1703,7 +1732,7 @@ impl StudioSession {
                 to_tcu.extend(self.chassis_frames());
             }
             perf.glue_s += g0.elapsed().as_secs_f64();
-            for _ in 0..windows {
+            for win_idx in 0..windows {
                 let w0 = Instant::now();
                 let tel = self.plant.telemetry();
                 if has_tcu {
@@ -1725,6 +1754,11 @@ impl StudioSession {
                     } else {
                         (tel.clone(), self.plant.driver.clone(), crate::studio::tcu_io::coil_params(&self.plant))
                     };
+                    let ram_probes = if win_idx + 1 == windows && !tcu_ram_probes.is_empty() {
+                        tcu_ram_probes.clone()
+                    } else {
+                        Vec::new()
+                    };
                     if self
                         .tcu_worker
                         .push(TcuMsg::Window(TcuWindow {
@@ -1733,6 +1767,7 @@ impl StudioSession {
                             coils,
                             rx: std::mem::take(&mut to_tcu),
                             until_s,
+                            ram_probes,
                         }))
                         .is_ok()
                     {
@@ -1784,6 +1819,9 @@ impl StudioSession {
                             self.actuators.tcu = Default::default();
                         } else {
                             self.actuators.tcu = d.out;
+                            if !d.ram_samples.is_empty() {
+                                self.ws.ram.apply_tcu_probes(&d.ram_samples);
+                            }
                             if let Some(e) = d.err {
                                 self.tcu_error = Some(e);
                             }
@@ -1820,6 +1858,8 @@ impl StudioSession {
             self.actuators.awd = Default::default();
         }
         let tcu_cpu = self.tcu_worker.reclaim_all(&mut self.tcu, &mut self.cell_tcu, &mut self.tcu_error);
+        // Refresh RAM watch snapshot at the end of `step()` so `/api/state` sees post-step values.
+        self.sample_ram_now();
         if self.tcu_nvm.dirty(self.tcu.as_ref()) {
             self.tcu_nvm.keep(self.tcu.as_ref());
         }
@@ -2520,6 +2560,11 @@ impl StudioSession {
         }
     }
 
+    /// Box code at `CAL+2` (file offset `0x200002..0x200008`, e.g. `SC8O40`, `SC8S50`).
+    pub fn box_code(&self) -> String {
+        box_code(&self.current_flash)
+    }
+
     pub fn state(&self) -> StudioState<'_> {
         StudioState {
             ecu: self.board_status(),
@@ -2552,6 +2597,7 @@ impl StudioSession {
             tcu_prep: self.tcu_prep_view(),
             tcu_notes: &self.tcu_notes,
             tune_check: self.tune_check.view(),
+            ram: &self.ws.ram.values,
         }
     }
 
@@ -2629,6 +2675,7 @@ mod tests {
                     coils,
                     rx: Vec::new(),
                     until_s,
+                    ram_probes: Vec::new(),
                 }))
                 .ok();
             s.tcu_worker.in_flight = 1;

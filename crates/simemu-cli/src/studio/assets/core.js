@@ -173,7 +173,7 @@ const promptBox = (title, label, value) => new Promise(res => {
 
 // ---------- channel flattening, history, statistics, alarms ----------
 // Channel key = JSON path into /api/state, e.g. plant.rpm, plant.clutch_temp_c[1], ecu.irq_count.
-const ROOTS = ['plant', 'driver', 'frame', 'ecu', 'tcu', 'immo'];
+const ROOTS = ['plant', 'driver', 'frame', 'ecu', 'tcu', 'immo', 'ram'];
 function flatten(s) {
   const out = new Map();
   const walk = (pfx, v, depth) => {
@@ -274,7 +274,7 @@ function beep() {
 
 // ---------- views / navigation / panels ----------
 const ORDER = [['overview', '◉', '1'], ['gauges', '◔', '2'], ['charts', '∿', '3'], ['channels', '☰', '4'], ['rec', '●', '5'], ['dyno', '⚙', '6'],
-  ['health', '♥', '7'], ['cal', '▦', '8'], ['diag', '⚕', '9'], ['can', '⇄', '0'], ['fw', '⬢', '-'], ['check', '✓', 'c'], ['setup', '⚒', '='], ['build', '⛭', 'b'], ['sound', '♪', 'a']];
+  ['health', '♥', '7'], ['cal', '▦', '8'], ['ram', '◈', 'r'], ['diag', '⚕', '9'], ['can', '⇄', '0'], ['fw', '⬢', '-'], ['check', '✓', 'c'], ['setup', '⚒', '='], ['build', '⛭', 'b'], ['sound', '♪', 'a']];
 const VIEWS = {};
 const view = def => { VIEWS[def.id] = def; };
 let CUR_VIEW = LS.get('view', 'overview');
@@ -610,7 +610,7 @@ addEventListener('keyup', e => { keys.delete({ KeyW: 'up', ArrowUp: 'up', KeyS: 
 addEventListener('blur', () => keys.clear());
 
 function showHelp() {
-  const k = [['1 … 9, 0, -, =, B, A', L(['разделы (по порядку в левом меню)', 'views (in left-menu order)'])], ['W / ↑', L(['газ 100 % (удерживать)', 'pedal 100 % (hold)'])],
+  const k = [['1 … 9, 0, -, =, R, C, B, A', L(['разделы (по порядку в левом меню)', 'views (in left-menu order)'])], ['W / ↑', L(['газ 100 % (удерживать)', 'pedal 100 % (hold)'])],
     ['S / ↓', L(['тормоз 100 % (удерживать)', 'brake 100 % (hold)'])], [L(['Пробел', 'Space']), L(['СТАРТ (удерживать)', 'START (hold)'])], ['I', L(['зажигание', 'ignition'])],
     ['Shift + P R N D S M', L(['селектор КПП', 'gear selector'])], ['.', L(['пауза', 'pause'])], ['\\', L(['панель управления', 'control dock'])],
     ['Shift + R', L(['запись старт/стоп', 'recorder start/stop'])], ['M', L(['метка события в записи', 'mark event in recording'])], ['Esc', L(['закрыть окно / свернуть панель', 'close dialog / restore panel'])],

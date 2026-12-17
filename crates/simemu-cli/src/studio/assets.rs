@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 const STYLES_CSS: &str = include_str!("assets/styles.css");
 const BODY_HTML: &str = include_str!("assets/body.html");
 /// Plain-JS modules sharing one script scope, in load order; `diag.js` ends with `boot()`.
-const SCRIPTS: [&str; 9] = [
+const SCRIPTS: [&str; 10] = [
     include_str!("assets/core.js"),
     include_str!("assets/channels.js"),
     include_str!("assets/live.js"),
@@ -12,6 +12,7 @@ const SCRIPTS: [&str; 9] = [
     include_str!("assets/sound.js"),
     include_str!("assets/build.js"),
     include_str!("assets/check.js"),
+    include_str!("assets/ram.js"),
     include_str!("assets/diag.js"),
 ];
 

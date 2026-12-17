@@ -15,6 +15,7 @@
 //! - **Curated Map Catalog ([`curated`])**: Bilingual (`RU` / `EN`) reference catalog of core EA888
 //!   Gen3 tuning maps cross-referenced to `Simos18 Funktionsrahmen` chapters.
 
+pub mod a2l;
 pub mod checksum;
 pub mod curated;
 pub mod frf;
@@ -22,6 +23,7 @@ pub mod i18n;
 pub mod post_programming;
 pub mod types;
 
+pub use a2l::{parse_a2l, A2lCatalog, A2lDataType, A2lMeasurement};
 pub use checksum::{fix_checksums, verify_checksums, ChecksumEntry, ChecksumReport};
 pub use curated::{CuratedTunerMap, CURATED_TUNER_MAPS};
 pub use frf::{

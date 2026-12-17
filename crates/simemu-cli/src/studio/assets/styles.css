@@ -58,6 +58,7 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg-3); border
 #nav .ico { width: 16px; text-align: center; color: var(--acc); font-family: var(--mono); }
 #nav .key { margin-left: auto; color: var(--tx-2); font-family: var(--mono); font-size: 10.5px; }
 #nav .badge { background: var(--bad); color: #fff; border-radius: 8px; padding: 0 5px; font-size: 10px; font-weight: 700; }
+#nav .badge.info { background: #0f4c75; color: #bfe6ff; }
 #nav hr { border: 0; border-top: 1px solid var(--line); margin: 6px 10px; }
 /* Narrow window: icon-only navigation (names stay in the tooltip), so the work area keeps its width. */
 @media (max-width: 1100px) {
@@ -194,7 +195,8 @@ canvas.interactive { cursor: crosshair; }
 .matrix td.mod { box-shadow: inset 0 0 0 1px var(--warn); }
 .matrix td.edit { box-shadow: inset 0 0 0 2px var(--acc); color: #bfe6ff; font-weight: 700; }
 .matrix td.s { outline: 2px solid #fff; outline-offset: -2px; }
-.matrix td.op { box-shadow: inset 0 0 0 3px #ff3df2; }
+.matrix td.op { box-shadow: inset 0 0 0 3px #ff3df2; font-weight: 700; }
+.matrix td.op-sub { box-shadow: inset 0 0 0 1.5px rgba(255,61,242,.55); }
 .matrix input { width: 76px; padding: 0 2px; text-align: right; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 0; }
 .toolbar .grp { display: inline-flex; gap: 2px; align-items: center; padding-right: 6px; margin-right: 2px; border-right: 1px solid var(--line); }
@@ -234,3 +236,10 @@ table.mixer td { padding: 2px 6px; border-bottom: 1px solid var(--bg-3); }
 table.mixer button { padding: 0 6px; }
 .sndbar { height: 8px; background: var(--bg-3); border-radius: 2px; overflow: hidden; }
 .sndbar > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--warn) 70%, var(--bad)); }
+
+/* ---------- RAM hex inspector ---------- */
+.hex-dump { margin-top: 6px; padding: 6px 8px; background: var(--bg-0); border: 1px solid var(--line); border-radius: 4px; overflow: auto; max-height: 240px; font-size: 11.5px; line-height: 1.55; white-space: pre; }
+.hex-cell { display: inline-block; padding: 0 2px; border-radius: 2px; cursor: pointer; }
+.hex-cell:hover { background: var(--bg-3); }
+.hex-cell.sel { background: var(--acc); color: #03121e; font-weight: 700; }
+.hex-cell.hex-changed { background: rgba(54,181,255,.35); color: #fff; }

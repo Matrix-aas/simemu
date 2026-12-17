@@ -23,8 +23,12 @@ Object.assign(T, {
   written: ['Карта записана, контрольные суммы пересчитаны, CAL загружен в ЭБУ.', 'Map written, checksums recomputed, CAL pushed to the ECU.'],
   dropped: ['Несохранённые правки предыдущей карты отброшены.', 'Unsaved edits of the previous map were discarded.'],
   clamped: ['ячеек ограничено пределами DAMOS', 'cells clamped to the DAMOS limits'], need_num: ['Введите число в поле операнда.', 'Enter a number in the operand field.'],
-  trace_na: ['Трассировка рабочей точки скрыта: сервер не отдаёт входные переменные осей этой карты из ОЗУ ЭБУ. Физические значения модели (обороты, наполнение) не равны тому, что вычисляет прошивка, поэтому интерфейс их не подставляет.',
-    'Operating-point tracing hidden: the server does not expose this map\'s axis input variables from ECU RAM. Plant values (rpm, air charge) are not what the firmware computes, so the UI does not substitute them.'],
+  trace_na: ['Трассировка рабочей точки: выберите каналы осей X / Y из наблюдаемого ОЗУ ЭБУ выше (вкладка «ОЗУ (RAM)» → добавьте переменные осей).',
+    'Operating-point tracing: bind X / Y axis channels from watched ECU RAM above (open "RAM watch" to add axis variables).'],
+  tr_x: ['Ось X (трассировка)', 'X axis trace'], tr_y: ['Ось Y', 'Y axis trace'],
+  tr_off: ['— выкл —', '— off —'],
+  tr_grp_ram: ['ОЗУ ЭБУ/ТКУ (реальные переменные прошивки)', 'ECU/TCU RAM (true firmware variables)'],
+  tr_grp_plant: ['Физика (не переменные прошивки)', 'Plant physics (not firmware internals)'],
   confirm_preset: ['Пресет восстановит область калибровок (CAL) из стока и применит свои правки — ваши записанные изменения карт будут потеряны. Продолжить?', 'The preset restores CAL from stock and applies its own edits — your written map changes will be lost. Continue?'],
   confirm_tostock: ['Записать в ЭБУ заводские значения всей карты?', 'Write the stock values of the whole map to the ECU?'],
   cks_ok: ['Контр. суммы: OK', 'Checksums: OK'], cks_bad: ['Контр. суммы: несовпадений', 'Checksums: mismatches'],
@@ -41,6 +45,136 @@ let MB_MODE = 'cur', CATS = null, DLIST = null, CAT_IMG = null;
 let MAP = null, MMETA = null, EV = 'table';
 let EDITS = new Map(), UNDO = [], REDO = [];
 let SEL = null; // {ar, ac, r, c} anchor + focus
+let MAP_TRACE = LS.get('map_trace', {}); // { [mapId]: { x: channelKey, y: channelKey } }
+let lastOpSig = '';
+
+function axisFrac(ax, val) {
+  if (!ax || !ax.length || !isNum(val)) return null;
+  if (ax.length === 1) return 0;
+  const asc = ax[ax.length - 1] >= ax[0];
+  if (asc) {
+    if (val <= ax[0]) return 0;
+    if (val >= ax[ax.length - 1]) return ax.length - 1;
+    for (let i = 0; i < ax.length - 1; i++) {
+      if (val >= ax[i] && val <= ax[i + 1]) {
+        const d = ax[i + 1] - ax[i];
+        return d ? i + (val - ax[i]) / d : i;
+      }
+    }
+  } else {
+    if (val >= ax[0]) return 0;
+    if (val <= ax[ax.length - 1]) return ax.length - 1;
+    for (let i = 0; i < ax.length - 1; i++) {
+      if (val <= ax[i] && val >= ax[i + 1]) {
+        const d = ax[i] - ax[i + 1];
+        return d ? i + (ax[i] - val) / d : i;
+      }
+    }
+  }
+  return 0;
+}
+
+function mapTraceBinding() {
+  if (!MAP) return { x: '', y: '' };
+  const b = MAP_TRACE[MAP.id] || {};
+  return { x: b.x || '', y: b.y || '' };
+}
+
+function mapOpPoint() {
+  if (!MAP) return null;
+  const b = mapTraceBinding();
+  const hasX = MAP.cols > 1 && b.x;
+  const hasY = MAP.rows > 1 && b.y;
+  if (!hasX && !hasY) return null;
+  const xv = hasX ? dv(b.x, FLAT.get(b.x)) : null;
+  const yv = hasY ? dv(b.y, FLAT.get(b.y)) : null;
+  const fc = hasX && isNum(xv) ? axisFrac(MAP.x_axis, xv) : (MAP.cols === 1 ? 0 : null);
+  const fr = hasY && isNum(yv) ? axisFrac(MAP.y_axis, yv) : (MAP.rows === 1 ? 0 : null);
+  let z = null;
+  if (fr != null && fc != null) {
+    const r0 = Math.floor(fr), r1 = Math.min(MAP.rows - 1, r0 + 1), tr = fr - r0;
+    const c0 = Math.floor(fc), c1 = Math.min(MAP.cols - 1, c0 + 1), tc = fc - c0;
+    const z00 = cellVal(r0, c0), z01 = cellVal(r0, c1), z10 = cellVal(r1, c0), z11 = cellVal(r1, c1);
+    z = (1 - tr) * ((1 - tc) * z00 + tc * z01) + tr * ((1 - tc) * z10 + tc * z11);
+  }
+  return { b, xv, yv, fr, fc, z };
+}
+
+function syncTraceSelects() {
+  const bar = $('ed-trace-bar');
+  if (!bar) return;
+  if (!MAP || (MAP.rows <= 1 && MAP.cols <= 1)) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const b = mapTraceBinding();
+  const ramKeys = numKeys().filter(k => k.startsWith('ram.')).sort();
+  const plantKeys = ['plant.rpm', 'plant.air_mg_stroke', 'plant.map_kpa', 'plant.put_kpa', 'plant.maf_kg_h', 'plant.throttle_pct',
+    'plant.coolant_c', 'plant.iat_c', 'plant.oil_c', 'plant.rail_mpa', 'plant.lambda_sensor', 'driver.pedal_pct'].filter(k => FLAT.has(k));
+  const opts = cur => {
+    let h = `<option value="">${esc(t('tr_off'))}</option>`;
+    if (ramKeys.length) {
+      h += `<optgroup label="${esc(t('tr_grp_ram'))}">`
+        + ramKeys.map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>[RAM] ${esc(chName(k))}${meta(k).unit ? ' (' + esc(meta(k).unit) + ')' : ''}</option>`).join('')
+        + '</optgroup>';
+    }
+    if (plantKeys.length) {
+      h += `<optgroup label="${esc(t('tr_grp_plant'))}">`
+        + plantKeys.map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>[Plant] ${esc(chName(k))}${meta(k).unit ? ' (' + esc(meta(k).unit) + ')' : ''}</option>`).join('')
+        + '</optgroup>';
+    }
+    if (cur && !ramKeys.includes(cur) && !plantKeys.includes(cur)) {
+      h += `<option value="${esc(cur)}" selected>${esc(cur)}</option>`;
+    }
+    return h;
+  };
+  const sx = $('ed-tr-x'), sy = $('ed-tr-y'), syl = $('ed-tr-yl');
+  sx.hidden = MAP.cols <= 1;
+  sy.hidden = syl.hidden = MAP.rows <= 1;
+  const sig = MAP.id + '|' + ramKeys.join(',') + '|' + b.x + '|' + b.y + '|' + LANG;
+  if (bar.dataset.sig !== sig) {
+    bar.dataset.sig = sig;
+    sx.innerHTML = opts(b.x);
+    sy.innerHTML = opts(b.y);
+  }
+}
+
+function updateMapTrace(force3d = false) {
+  if (!MAP) return;
+  syncTraceSelects();
+  const op = mapOpPoint();
+  if (!op) {
+    $('ed-trace').textContent = t('trace_na');
+    $$('#matrix td.op, #matrix td.op-sub').forEach(td => td.classList.remove('op', 'op-sub'));
+    lastOpSig = '';
+    return;
+  }
+  const parts = [];
+  if (op.b.x && MAP.cols > 1) parts.push(`X (${chName(op.b.x)}) = ${isNum(op.xv) ? fmtN(op.xv) : DASH} ${meta(op.b.x).unit || ''}`);
+  if (op.b.y && MAP.rows > 1) parts.push(`Y (${chName(op.b.y)}) = ${isNum(op.yv) ? fmtN(op.yv) : DASH} ${meta(op.b.y).unit || ''}`);
+  if (isNum(op.z)) parts.push(`→ Z ≈ ${fmtN(op.z)} ${MAP.unit || ''}`);
+  $('ed-trace').textContent = `${L(['Рабочая точка', 'Operating point'])}: ${parts.join(' · ')}`;
+
+  const sig = `${op.fr == null ? '' : op.fr.toFixed(2)},${op.fc == null ? '' : op.fc.toFixed(2)},${op.z == null ? '' : op.z.toFixed(3)}`;
+  if (EV === '3d') {
+    if (force3d || sig !== lastOpSig) { lastOpSig = sig; draw3D(); }
+    return;
+  }
+  if (sig === lastOpSig && !force3d) return;
+  lastOpSig = sig;
+  $$('#matrix td.op, #matrix td.op-sub').forEach(td => td.classList.remove('op', 'op-sub'));
+  const r0 = op.fr != null ? Math.floor(op.fr) : null, r1 = r0 != null ? Math.min(MAP.rows - 1, r0 + 1) : null;
+  const c0 = op.fc != null ? Math.floor(op.fc) : null, c1 = c0 != null ? Math.min(MAP.cols - 1, c0 + 1) : null;
+  const rNear = op.fr != null ? Math.round(op.fr) : null, cNear = op.fc != null ? Math.round(op.fc) : null;
+  if (r0 != null && c0 != null) {
+    for (const r of new Set([r0, r1])) for (const c of new Set([c0, c1])) {
+      const td = document.querySelector(`#matrix td[data-r="${r}"][data-c="${c}"]`);
+      if (td) td.classList.add(r === rNear && c === cNear ? 'op' : 'op-sub');
+    }
+  } else if (cNear != null) {
+    $$(`#matrix td[data-c="${cNear}"]`).forEach(td => td.classList.add('op'));
+  } else if (rNear != null) {
+    $$(`#matrix td[data-r="${rNear}"]`).forEach(td => td.classList.add('op'));
+  }
+}
 const cellVal = (r, c) => (EDITS.has(r + ',' + c) ? EDITS.get(r + ',' + c) : MAP.values[r][c]);
 const selBox = () => (SEL ? { r0: Math.min(SEL.ar, SEL.r), r1: Math.max(SEL.ar, SEL.r), c0: Math.min(SEL.ac, SEL.c), c1: Math.max(SEL.ac, SEL.c) } : null);
 const heat = x => { const k = clamp(x, 0, 1); return `rgba(${Math.round(20 + k * 175)},${Math.round(45 + (1 - Math.abs(k - 0.5) * 2) * 95)},${Math.round(130 * (1 - k) + 35)},0.45)`; };
@@ -97,7 +231,7 @@ function mapStats() {
 function renderMap() {
   $('map-edits').textContent = EDITS.size ? `${EDITS.size} ${t('edits')}` : '';
   $('ed-undo').disabled = !UNDO.length; $('ed-redo').disabled = !REDO.length;
-  if (!MAP) { $('map-head').innerHTML = `<div class="muted">${esc(t('pick_map'))}</div>`; $('matrix').innerHTML = ''; $('ed-sub').textContent = ''; $('ed-trace').textContent = ''; return; }
+  if (!MAP) { $('map-head').innerHTML = `<div class="muted">${esc(t('pick_map'))}</div>`; $('matrix').innerHTML = ''; $('ed-sub').textContent = ''; $('ed-trace').textContent = ''; $('ed-trace-bar').hidden = true; return; }
   const m = MAP, mm = MMETA || {};
   const cur = S && (S.curated_maps || []).find(c => c.id === m.id);
   $('ed-sub').textContent = m.id;
@@ -106,10 +240,9 @@ function renderMap() {
     + (mm.category ? ` · ${esc(t('m_cat'))}: ${esc(mm.category)}` : '') + (mm.data_type ? ` · ${esc(t('m_type'))}: ${esc(mm.data_type)}` : '')
     + (isNum(mm.scale) ? ` · ${esc(t('m_lsb'))}: ${fmtN(mm.scale)}` : '') + (mm.min != null || mm.max != null ? ` · ${esc(t('m_lim'))}: ${fmtN(mm.min)} … ${fmtN(mm.max)}` : '') + '</div>'
     + (cur ? `<div class="hint">${esc(L([cur.desc_ru, cur.desc_en]))} <i>${esc(cur.fr_chapter)}</i></div>` : m.title ? `<div class="note">${esc(m.title)}</div>` : '');
-  $('ed-trace').textContent = m.x_channel || m.y_channel ? '' : t('trace_na');
   $('ed-table').hidden = EV === '3d'; $('ed-3d').hidden = EV !== '3d';
   $$('#ed-tools [data-ev]').forEach(b => b.classList.toggle('on', b.dataset.ev === EV));
-  if (EV === '3d') { draw3D(); renderSelInfo(); return; }
+  if (EV === '3d') { draw3D(); renderSelInfo(); updateMapTrace(false); return; }
   const { lo, hi, dmax } = mapStats(), span = hi - lo || 1, b = selBox();
   let html = `<tr><th>${esc(m.y_unit || '')} \\ ${esc(m.x_unit || '')}</th>` + (m.values[0] || []).map((_, c) => `<th class="ax">${fmtN(m.x_axis[c])}</th>`).join('') + '</tr>';
   m.values.forEach((rv, r) => {
@@ -122,6 +255,8 @@ function renderMap() {
   });
   $('matrix').innerHTML = html;
   renderSelInfo();
+  lastOpSig = '';
+  updateMapTrace(false);
 }
 function renderSelInfo() {
   const b = selBox();
@@ -229,8 +364,17 @@ function draw3D() {
   if (MAP.rows === 1 || MAP.cols === 1) {
     const n = Math.max(MAP.rows, MAP.cols), get = (arr, i) => (MAP.rows === 1 ? arr[0][i] : arr[i][0]);
     const ax = MAP.rows === 1 ? MAP.x_axis : MAP.y_axis, xs = Array.from({ length: n }, (_, i) => axisPos(ax, i, n));
-    xyChart(cv, { series: [{ xs, ys: xs.map((_, i) => (MAP.rows === 1 ? cellVal(0, i) : cellVal(i, 0))), color: '#36b5ff', axis: 0, label: L(['текущее', 'current']), points: true },
-      { xs, ys: xs.map((_, i) => get(MAP.stock_values, i)), color: '#9fb0c8', dashed: true, axis: 0, label: t('stock') }], xLabel: (MAP.rows === 1 ? MAP.x_unit : MAP.y_unit) || '' });
+    const series = [
+      { xs, ys: xs.map((_, i) => (MAP.rows === 1 ? cellVal(0, i) : cellVal(i, 0))), color: '#36b5ff', axis: 0, label: L(['текущее', 'current']), points: true },
+      { xs, ys: xs.map((_, i) => get(MAP.stock_values, i)), color: '#9fb0c8', dashed: true, axis: 0, label: t('stock') },
+    ];
+    const op = mapOpPoint();
+    const opX = MAP.rows === 1 ? op && op.xv : op && op.yv;
+    if (op && isNum(opX) && isNum(op.z)) {
+      const xLo = Math.min(xs[0], xs[xs.length - 1]), xHi = Math.max(xs[0], xs[xs.length - 1]);
+      series.push({ xs: [clamp(opX, xLo, xHi)], ys: [op.z], color: '#ff3df2', axis: 0, label: 'OP', points: true });
+    }
+    xyChart(cv, { series, xLabel: (MAP.rows === 1 ? MAP.x_unit : MAP.y_unit) || '' });
     return;
   }
   const g = fitCanvas(cv);
@@ -258,6 +402,14 @@ function draw3D() {
     c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 0.8;
     for (let r = 0; r < R; r++) { c.beginPath(); for (let col = 0; col < Cn; col++) { const p = P(r, col, MAP.stock_values[r][col]); col ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]); } c.stroke(); }
     for (let col = 0; col < Cn; col++) { c.beginPath(); for (let r = 0; r < R; r++) { const p = P(r, col, MAP.stock_values[r][col]); r ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]); } c.stroke(); }
+  }
+  const op = mapOpPoint();
+  if (op && op.fr != null && op.fc != null && isNum(op.z)) {
+    const pTop = P(op.fr, op.fc, op.z), pBot = P(op.fr, op.fc, lo);
+    c.strokeStyle = '#ff3df2'; c.lineWidth = 1.6; c.setLineDash([3, 3]);
+    c.beginPath(); c.moveTo(pBot[0], pBot[1]); c.lineTo(pTop[0], pTop[1]); c.stroke(); c.setLineDash([]);
+    c.fillStyle = '#ff3df2'; c.beginPath(); c.arc(pTop[0], pTop[1], 5.5, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.stroke();
   }
   c.fillStyle = '#9fb0c8'; c.textAlign = 'center';
   const a = P(0, Cn - 1, lo), b2 = P(R - 1, 0, lo);
@@ -327,6 +479,15 @@ view({
     addEventListener('mousemove', e => { if (!rot) return; v3.yaw = rot.yaw + (e.clientX - rot.x) * 0.01; v3.pitch = clamp(rot.pitch + (e.clientY - rot.y) * 0.01, 0.05, 1.5); draw3D(); });
     addEventListener('mouseup', () => { rot = null; });
     $('ed-3dstock').onchange = draw3D;
+    const onTraceChange = () => {
+      if (!MAP) return;
+      MAP_TRACE[MAP.id] = { x: $('ed-tr-x').value, y: $('ed-tr-y').value };
+      LS.set('map_trace', MAP_TRACE);
+      lastOpSig = '';
+      updateMapTrace(true);
+    };
+    $('ed-tr-x').onchange = onTraceChange;
+    $('ed-tr-y').onchange = onTraceChange;
     // Ctrl/Cmd shortcuts and clipboard (TSV, Excel-compatible).
     addEventListener('keydown', e => {
       if (CUR_VIEW !== 'cal' || modalClose || inField(e) || !(e.ctrlKey || e.metaKey)) return;
@@ -368,5 +529,6 @@ view({
     const sig = s.active_preset + JSON.stringify(s.checksums || null, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
     if (sig !== $('cal-presets').dataset.sig) { $('cal-presets').dataset.sig = sig; renderPresets(); }
     if (!$('maplist').children.length) renderMapList();
+    if (MAP) updateMapTrace(false);
   },
 });

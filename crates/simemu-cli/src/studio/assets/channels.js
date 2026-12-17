@@ -11,6 +11,7 @@ const GROUPS = {
   dl: ['Коробка передач', 'Gearbox'], veh: ['Автомобиль', 'Vehicle'], hlth: ['Ресурс узлов', 'Component health'],
   comb: ['Сгорание по цилиндрам', 'Combustion per cylinder'], mech: ['Механика: клапаны, шатуны, подшипники', 'Mechanics: valves, rods, bearings'],
   ecuo: ['Команды прошивки ЭБУ → механизмы', 'ECU firmware → actuators'], tcuo: ['Команды прошивки ТКУ → мехатроник', 'TCU firmware → mechatronic'],
+  ram: ['Переменные ОЗУ (RAM)', 'ECU / TCU RAM variables'],
   drv: ['Водитель', 'Driver'], brd: ['Платы ЭБУ / ТКУ', 'ECU / TCU boards'], imm: ['Иммобилайзер', 'Immobiliser'], sim: ['Симуляция', 'Simulation'],
   new: ['Новые каналы (без описания)', 'New channels (no description)'],
 };
@@ -297,14 +298,31 @@ function autoMeta(key, idx) {
 }
 const MCACHE = new Map();
 // Solenoid labels come from the gearbox model (plant.solenoid_names), not from a fixed table.
-let solSig = null;
+let solSig = null, ramMetaSig = null;
 HOOKS.push(s => {
   const n = s.plant && s.plant.solenoid_names, sig = n ? n.join('|') : '';
-  if (sig === solSig) return;
-  solSig = sig;
-  const il = n ? n.map((x, i) => (x && x !== '-' ? x : String(i + 1))) : undefined;
-  for (const k of ['plant.tcu_outputs.solenoid_duty[]', 'plant.tcu_outputs.solenoid_current_a[]', 'plant.solenoid_current_a[]', 'plant.solenoid_names[]']) REG[k].il = il;
-  MCACHE.clear();
+  if (sig !== solSig) {
+    solSig = sig;
+    const il = n ? n.map((x, i) => (x && x !== '-' ? x : String(i + 1))) : undefined;
+    for (const k of ['plant.tcu_outputs.solenoid_duty[]', 'plant.tcu_outputs.solenoid_current_a[]', 'plant.solenoid_current_a[]', 'plant.solenoid_names[]']) REG[k].il = il;
+    MCACHE.clear();
+  }
+  const rm = (s.workstation && s.workstation.ram_meta) || [];
+  const rsig = rm.map(m => `${m.name}|${m.target}|${m.address_hex}|${m.data_type}|${m.unit}|${m.decimals ?? ''}|${m.description}`).join('\n');
+  if (rsig !== ramMetaSig) {
+    ramMetaSig = rsig;
+    for (const k of Object.keys(REG)) if (k.startsWith('ram.')) delete REG[k];
+    for (const m of rm) {
+      const key = 'ram.' + m.name;
+      const tail = m.description ? ` — ${m.description}` : '';
+      const tgt = String(m.target || 'ecu').toUpperCase();
+      C(key, m.unit || '', 'ram', m.name, m.name,
+        `ОЗУ ${tgt} @ ${m.address_hex} (${m.data_type})${tail}`,
+        `RAM ${tgt} @ ${m.address_hex} (${m.data_type})${tail}`,
+        m.decimals != null ? { d: m.decimals } : {});
+    }
+    MCACHE.clear();
+  }
 });
 function meta(key) {
   let m = MCACHE.get(key);

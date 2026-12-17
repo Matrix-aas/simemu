@@ -198,7 +198,7 @@ flowchart TD
 | `studio/immo_keys.rs` | Извлечение ключей WFS5 ЭБУ из DFlash (`anvmcryptlight`) |
 | `studio/immo_lab.rs` | Лабораторная привязка иммобилайзера (по умолчанию): один набор ключей из UID чипа, записи DFlash ЭБУ (FEE + `anvmcryptlight`) и EEPROM DQ200/DQ250, класс мощности из калибровки образа (`AGENTS.md` §2.4 п.5) |
 | `studio/uds.rs` | ISO-TP + UDS клиент (как внешний тестер) |
-| `studio/workstation.rs`, `recorder.rs`, `safety.rs`, `dyno_correction.rs` | Регистратор, защита бокса, поправки SAE J1349 / DIN 70020 / ISO 1585 / EEC 80/1269, обзор DAMOS, лента CAN |
+| `studio/workstation.rs`, `ram_watch.rs`, `recorder.rs`, `safety.rs`, `dyno_correction.rs` | Регистратор 100 Гц (физика + `ram.*`), host-side Zero-Patch наблюдение и дамп ОЗУ ЭБУ/ТКУ (`/api/ws/ram`, `/api/ws/ram/read`, `/api/ws/ram/export`, импорт CSV/JSON/ASAP2 `.a2l`, проверенные пресеты `SC8O40`/`SC8O30`/`SC8S50`), защита бокса, поправки SAE J1349 / DIN 70020 / ISO 1585 / EEC 80/1269, обзор DAMOS, лента CAN |
 | `studio/engine_run.rs`, `dyno_run.rs`, `restbus_run.rs` | Сценарии пуска двигателя, моторного стенда (WOT с регулированием наддува, детонацией и фазами ГРМ) и полного сетевого/ошибочного аудита rest-bus (`network_dtc_scenario`, `fault_audit_scenario`, `clear_dtc_scenario`, `user_workflow_rev_and_drive_scenario`) |
 | `studio/tcu_io.rs` | Электрика катушек клапанов DQ200/DQ250 из plant в плату (`coil_params`, подаётся с окном co-simulation); стендовые сценарии ТКУ (`dq200_bench_scenario`, `dq250_drive_scenario`) |
 | `studio/dq250_prep.rs` | Подготовка DQ250 со стёртым EEPROM: при включении ТКУ без сохранённого состояния — фоновый поток с отдельной безголовой `StudioSession` («автомобиль в мастерской»: сборка, образ ЭБУ, прогрет), где тестер выполняет кодирование и базовые установки из таблицы процедур образа (`basic_setting_rids`); EEPROM, записанный прошивкой, → `TcuNvm` + `tcu_<id>.prep.json`, живая ТКУ перезагружается; список образов DQ250 и кодирование по умолчанию для сборки; передаточные числа plant по калибровке ТКУ (`fit_gear_set`) |
@@ -207,7 +207,7 @@ flowchart TD
 | `studio/bench_build.rs` | Сборка стенда в studio: запуск стенда (пересоздание plant, ТКУ по КПП, журнал), `/api/build`, сохранённые сборки (`~/.simemu/builds`), `SIMEMU_BUILD`/`SIMEMU_ENGINE`/`SIMEMU_TURBO`, факты калибровки образа |
 | `studio/tune_check.rs` | «Проверка прошивки перед заливкой»: стандартная программа стенда для образа ЭБУ (+ ТКУ сборки) — фазы (моторный стенд WOT, разгон в передачах, старт с места в S, жара с прогревом, АИ-92), каждая — отдельная безголовая `StudioSession` той же сборки в своём потоке; действуют только водитель и стенд (в т. ч. выбор слота MultiMap педалью/тормозом для патча O30); пробы plant по цилиндрам, DID прошивки через тестер `log_replay::Tester`, DTC ЭБУ/ТКУ по таблицам образа (`ecu_error_table`); пределы с источниками (`LIMITS`), вердикт OK / риск / сломает, сравнение с эталоном; отчёт JSON/HTML (`/api/check`, вид «Проверка перед заливкой») |
 | `studio/log_replay.rs` | `simemu replay`: лог автомобиля на моторном стенде (AC-машина держит обороты лога, педаль из лога, прошивка ведёт двигатель), тестер читает DID логгера, сравнение каналов |
-| `studio/assets/` | `body.html`, `styles.css`, `core.js`, `channels.js`, `live.js`, `dyno.js`, `calib.js`, `sound.js` (AudioWorklet, микшер, спектрограмма), `build.js` (конфигурация стенда), `check.js` (проверка прошивки перед заливкой), `diag.js` |
+| `studio/assets/` | `body.html`, `styles.css`, `core.js`, `channels.js`, `live.js`, `dyno.js`, `calib.js` (в т.ч. живая трассировка рабочей точки по каналам `ram.*`), `sound.js` (AudioWorklet, микшер, спектрограмма), `build.js` (конфигурация стенда), `check.js` (проверка прошивки перед заливкой), `ram.js` (наблюдение ОЗУ, клиентский браузер ASAP2 `.a2l`, живой hex-инспектор памяти), `diag.js` |
 
 ### 2.4 `simemu-acoustics`
 
@@ -235,7 +235,7 @@ flowchart TD
 
 | Крейт / модуль | Содержание |
 | :-- | :-- |
-| `simemu-damos/src/{lib,types,curated}.rs` | База `DamosDatabase`, типизированные оси/матрицы/формулы (`types.rs`), двуязычный каталог основных карт тюнинга (`curated.rs`) |
+| `simemu-damos/src/{lib,types,curated,a2l}.rs` | База `DamosDatabase`, типизированные оси/матрицы/формулы (`types.rs`), двуязычный каталог основных карт тюнинга (`curated.rs`), парсер ASAP2 `.a2l` (`a2l.rs`: `MEASUREMENT` + `COMPU_METHOD` `IDENTICAL`/`LINEAR`/`RAT_FUNC`) |
 | `simemu-damos/src/{checksum,post_programming}.rs` | Проверка и пересчёт CRC-32 блоков CBOOT и 64-битных сумм мониторинга ECM3; дозапись маркеров валидности и сумм SIMOS18.1 и DQ250 (`AGENTS.md` §2.4 п.3) |
 | `simemu-bridge/src/{lib,mqb}.rs` | Парсер таблиц CAN-дескрипторов PFlash0 SIMOS18.1, заготовка `BeamNgUdpBridge` (`lib.rs`) и генератор кадров шасси MQB с AUTOSAR E2E CRC-8H2F (`mqb.rs`) |
 

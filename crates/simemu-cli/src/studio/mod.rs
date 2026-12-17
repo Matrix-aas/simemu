@@ -13,6 +13,7 @@ pub use crate::{immo_keys, immo_lab};
 pub mod io;
 pub mod io_air;
 pub mod log_replay;
+pub mod ram_watch;
 pub mod recorder;
 pub mod restbus_run;
 pub mod routes;

@@ -151,7 +151,7 @@ simemu replay <log.csv> [--image …] [--profile …]   # closed-loop log replay
 ```
 
 Studio binds exclusively to loopback `127.0.0.1`:
-- `http://127.0.0.1:8080` — virtual engine/chassis dyno workstation, live DAMOS calibration editor, oscilloscope, pre-flash tune safety verifier, and UDS diagnostic console (`EN / RU` switcher is also available in the top bar);
+- `http://127.0.0.1:8080` — virtual engine/chassis dyno workstation, live DAMOS calibration editor with RAM operating-point tracing, Zero-Patch ECU/TCU **RAM Watch & 100 Hz CSV Logger** (manual addresses, CSV/JSON import, client-side ASAP2 `.a2l` `MEASUREMENT` browser, live hex inspector, plus `/api/ws/ram` & `/api/ws/ram/read` HTTP API for scripts), oscilloscope, pre-flash tune safety verifier, and UDS diagnostic console (`EN / RU` switcher is also available in the top bar);
 - `socket://127.0.0.1:28750` — live **Lawicel / SLCAN over TCP** virtual CAN adapter compatible with external diagnostic tools, loggers, and flashers (`python-can`, `udsoncan`, `SavvyCAN`, `SimosTools`, `VW_Flash`).
 
 ---

@@ -488,6 +488,11 @@ function buildChartUI() {
   chartChips($('c-chips'), CH_KEYS, i => { CH_KEYS.splice(i, 1); LS.set('chart_keys', CH_KEYS); buildChartUI(); });
   $('c-sets').innerHTML = `<option value="">${esc(t('c_sets'))}</option>` + Object.keys(CSETS).map(n => `<option>${esc(n)}</option>`).join('');
 }
+function addChartChannel(key) {
+  if (!key) return;
+  if (!CH_KEYS.includes(key)) { CH_KEYS.push(key); LS.set('chart_keys', CH_KEYS); }
+  buildChartUI();
+}
 function drawChart() {
   const [a, b] = histSpan(), win = +$('c-win').value;
   const span = chartSt.span || (win || Math.max(1, b - a)), end = chartSt.end ?? b;
@@ -628,6 +633,12 @@ const DSETS = [];
 let BACK = null, recLastSeq = null, recFetchAt = 0, recFetching = false;
 const playSt = { span: null, end: null, cursor: null, playing: false };
 function recStatus() { return S && S.workstation && S.workstation.recorder; }
+function addRecorderChannels(keys) {
+  let changed = false;
+  for (const k of keys || []) if (k && !REC_CH.includes(k)) { REC_CH.push(k); changed = true; }
+  if (changed) LS.set('rec_channels', REC_CH);
+  if (typeof buildRecUI === 'function') buildRecUI();
+}
 function newBackDataset(keys) {
   BACK = { id: 'backend', name: t('ds_backend'), src: 'backend', keys: keys.slice(), t: [], cols: keys.map(() => []), events: [], off: 0, on: true };
   const i = DSETS.findIndex(d => d.id === 'backend');
