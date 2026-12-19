@@ -2,6 +2,24 @@
 
 **English | [Русский](README.ru.md)**
 
+Run **unmodified SIMOS18.1 engine firmware on your computer**. A Rust implementation of Infineon TriCore runs the ECU code. It reads simulated sensors and controls a virtual EA888 Gen3 engine. You can also add a DQ200_G2 or DQ250 MQB gearbox controller with its own firmware.
+
+**[Download SimEmu](https://github.com/Matrix-aas/simemu/releases/latest)** · [16-second demo with sound](docs/demo/sc8s50-en.mp4?raw=true) · [100 Hz recording](docs/demo/sc8s50.csv?raw=true)
+
+[![SimEmu telemetry replay showing crankshaft speed, the ECU's RPM reading, pedal position and throttle position during three pedal inputs](docs/demo/sc8s50.webp)](docs/demo/sc8s50-en.mp4?raw=true)
+
+Watch the second pedal input. From 8.73 to 9.26 s the pedal stays at **60%** while the throttle closes from **89.7% to 9.5%**. The charts and engine-bay sound come from one Studio run with SC8S50 and no TCU firmware. [How to read the recording](docs/demo/README.md)
+
+### Try it without firmware
+
+Extract a [release](https://github.com/Matrix-aas/simemu/releases/latest), save [synthetic.csv](docs/demo/synthetic.csv?raw=true) next to the executable and run `./simemu log-report synthetic.csv` (PowerShell on Windows: `.\simemu.exe log-report synthetic.csv`). Open `build/log_report/synthetic/forensics.html` to see the four driving phases. This example uses synthetic input to exercise the log analyzer. Without calibration data, the fuel command comparison is skipped.
+
+### Run the engine
+
+Place your own compatible image in `vault/firmwares/ecu/frf/` for an FRF or `vault/firmwares/ecu/stock/` for a stock BIN. Run `./simemu studio` (Windows: `.\simemu.exe studio`) and open [Studio](http://127.0.0.1:8080). The [boot guide](docs/FIRMWARE_AND_BOOT_GUIDE.md) covers supported images. The OEM application firmware is not included.
+
+## Emulated hardware
+
 Hardware-level emulator for the **Continental SIMOS18.1** engine ECU (Infineon SAK-TC1791, TriCore 1.6) alongside the
 **DSG7 DQ200_G2** (`0CW`, Infineon SAK-TC1784, TriCore 1.3.1) and **DSG6 DQ250 MQB** (`0D9`, Infineon SAK-TC1766, TriCore 1.3)
 gearbox mechatronics, running in closed-loop co-simulation with a crank-angle-resolved **EA888 Gen3** (1.8 / 2.0 TSI)

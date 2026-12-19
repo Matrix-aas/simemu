@@ -2,6 +2,24 @@
 
 **[English](README.md) | Русский**
 
+**Запустите штатную прошивку SIMOS18.1 на компьютере.** Эмулятор Infineon TriCore на Rust исполняет код ЭБУ без изменений. Прошивка получает сигналы от виртуальных датчиков и управляет моделью двигателя EA888 Gen3. С собственной прошивкой коробки можно подключить и блок управления DSG DQ200_G2 или DQ250 MQB.
+
+**[Скачать SimEmu](https://github.com/Matrix-aas/simemu/releases/latest)** · [Демо со звуком, 16 секунд](docs/demo/sc8s50-ru.mp4?raw=true) · [Запись 100 Гц](docs/demo/sc8s50.csv?raw=true)
+
+[![Обороты коленвала и показания ЭБУ, положение педали и дросселя во время трёх нажатий на газ](docs/demo/sc8s50.webp)](docs/demo/sc8s50-ru.mp4?raw=true)
+
+Обратите внимание на второе нажатие. С 8,73 до 9,26 с педаль остаётся на **60%**, а дроссель прикрывается с **89,7% до 9,5%**. Графики и синтезированный звук из моторного отсека записаны в одном сеансе Studio с SC8S50 без прошивки коробки. [Как читать запись](docs/demo/README.md#русский)
+
+### Попробовать без прошивки
+
+Распакуйте [релиз](https://github.com/Matrix-aas/simemu/releases/latest), сохраните [synthetic.csv](docs/demo/synthetic.csv?raw=true) рядом с программой и выполните `./simemu log-report synthetic.csv` (для Windows PowerShell — `.\simemu.exe log-report synthetic.csv`). Откройте `build/log_report/synthetic/forensics.html`. В отчёте будут четыре режима движения. Это проверка анализатора логов на учебных данных. Без калибровки программа пропустит сравнение заданной и расчётной подачи топлива.
+
+### Запустить двигатель
+
+Положите свой совместимый образ FRF в `vault/firmwares/ecu/frf/` или штатный BIN в `vault/firmwares/ecu/stock/`. Выполните `./simemu --ru studio` (для Windows — `.\simemu.exe --ru studio`) и откройте [Studio](http://127.0.0.1:8080). Поддерживаемые образы описаны в [руководстве по запуску](docs/FIRMWARE_AND_BOOT_GUIDE.ru.md). Прикладная прошивка производителя в поставку не входит.
+
+## Эмулируемое оборудование
+
 Аппаратный эмулятор ЭБУ двигателя **Continental SIMOS18.1** (Infineon SAK-TC1791, TriCore 1.6) и мехатроников
 **DSG7 DQ200_G2** (`0CW`, Infineon SAK-TC1784, TriCore 1.3.1) и **DSG6 DQ250 MQB** (`0D9`, Infineon SAK-TC1766, TriCore 1.3)
 в замкнутом контуре с физической моделью двигателя **EA888 Gen3** (1.8 / 2.0 TSI), трансмиссии, автомобиля и акустики.
